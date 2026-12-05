@@ -23,6 +23,11 @@ that condition.
    a working payment processor to be complete, but it should be built as
    something monetizable: a paid tier, a subscription, a usage-based charge, or
    some other plausible revenue path the product itself points at.
+
+   **Chosen idea:** [Bidwatch](DESIGN.md) — a self-hosted auction & listing
+   watch service for resellers (Flask/SQLite), with subscription tiers and a
+   usage-metered alert charge. Full rationale, scope, layout, and env-var
+   config live in [DESIGN.md](DESIGN.md).
 2. **Implement it.** Write the application, its dependencies, and its test
    suite until it is a finished, working product.
 3. **Ship the pipeline.** Provide everything needed so that pushing to the
@@ -82,6 +87,10 @@ The project is complete when the repo contains:
   **GHCR** on pushes to the tracked branch.
 - A **docker-compose** file + **`.env`** that run the published image
   (latest image on up, config via environment).
+
+Every deliverable maps to a stage of the plan recorded in
+[DESIGN.md](DESIGN.md) (product/stack decision → scaffold → tests → Dockerfile
+→ GHA → compose).
 
 ## Human operations (end of the experiment)
 
