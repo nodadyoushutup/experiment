@@ -16,6 +16,13 @@ that condition.
    someone would use, not a todo app demo or a generated hello-world. Pick it
    deliberately and record it (short design note or a section in this README
    is fine).
+
+   **Bias toward money.** Prefer an idea that could actually generate revenue
+   in some capacity — a service someone would pay for or subscribe to, a tool
+   with a clear customer and a clear "why pay for this." The app does not need
+   a working payment processor to be complete, but it should be built as
+   something monetizable: a paid tier, a subscription, a usage-based charge, or
+   some other plausible revenue path the product itself points at.
 2. **Implement it.** Write the application, its dependencies, and its test
    suite until it is a finished, working product.
 3. **Ship the pipeline.** Provide everything needed so that pushing to the
