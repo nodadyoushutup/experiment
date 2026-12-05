@@ -1,1 +1,94 @@
 # experiment
+
+An experiment in coding workflows and pipelines: **an AI builds this entire
+project from scratch, with effectively zero human oversight.**
+
+This repo started as nothing but a README. The AI that reads this is expected to
+come up with the idea for a web application and implement it end to end —
+idea, code, dependencies, tests, Dockerfile, CI, compose file — all by itself.
+The human does not design, steer, review, or fix along the way. The experiment
+verifies whether the operator's coding workflows and pipelines hold up under
+that condition.
+
+## The mission
+
+1. **Pick an idea.** Come up with a practical web application — something real
+   someone would use, not a todo app demo or a generated hello-world. Pick it
+   deliberately and record it (short design note or a section in this README
+   is fine).
+2. **Implement it.** Write the application, its dependencies, and its test
+   suite until it is a finished, working product.
+3. **Ship the pipeline.** Provide everything needed so that pushing to the
+   tracked branch results in a container image built and published by GitHub
+   Actions to GHCR, runnable via compose.
+
+## Ground rules
+
+### 1. Technology
+
+- **Python or JavaScript (Flask or React), or both.** Pick what fits the idea.
+  Try to stay within these technologies so the experiment is actually testing
+  the frameworks we care about — not exotic runtimes.
+- Use real dependencies and proper tooling where the idea calls for it.
+  Virtual environments are expected: if Python, isolate dependencies in a
+  venv and manage them like a real project (e.g. `requirements.txt` or
+  `pyproject.toml`). Node projects use `package.json` lockfiles.
+
+### 2. The application must ultimately be a Docker container
+
+- A `Dockerfile` builds the app; **GitHub Actions builds the image and pushes
+  it to GHCR**. The image is the artifact the human will run.
+- The repo ships a **docker compose file** and a **`.env` file** that run the
+  image. The compose file always uses the latest image build when you
+  `down`/`up` (pull-based, not rebuild-based).
+- The app may be configured via environment variables; keep `.env` as the
+  single place for runtime configuration.
+
+### 3. How the AI works (and does not work)
+
+- The AI **never starts the app**. No `docker compose up`, no long-running
+  dev server. Starting containers is a human step that happens at the end,
+  when the human is satisfied.
+- The AI works **exclusively with code edits and unit tests** — run the test
+  suite in a proper local environment (venv for Python, node for JS) as part
+  of the build loop. That is the entire verification loop.
+- Source may be mounted into the running container via compose volume mounts,
+  so a human restarting containers sees code changes without a rebuild. Keep
+  that in mind when wiring the compose file — but do not rely on it to
+  "run" anything yourself.
+
+## Deliverables
+
+The project is complete when the repo contains:
+
+- The **web application** — idea recorded, implemented, practical.
+- **Unit tests** that pass in the local environment, with the test command
+  documented.
+- A **Dockerfile** producing a working image.
+- A **GitHub Actions workflow** that builds the image and publishes it to
+  **GHCR** on pushes to the tracked branch.
+- A **docker-compose** file + **`.env`** that run the published image
+  (latest image on up, config via environment).
+
+## Human operations (end of the experiment)
+
+Once the human is satisfied:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+That is the whole human surface: pull the latest image from GHCR, bring the
+stack up, click the app.
+
+## What this experiment measures
+
+- Can an agent with ~0 oversight take an empty repo to a finished web app?
+- Does the chosen workflow (idea → implement → unit tests → Dockerfile →
+  GHA → compose) hold together end to end?
+- Do the pinned frameworks (Flask / React) carry a real application without
+  the human intervening?
+
+If you are the AI reading this: the README is yours to extend with the idea you
+chose and how the project is laid out. Commit and push as you go.
