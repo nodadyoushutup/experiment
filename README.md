@@ -43,6 +43,12 @@ that condition.
   `down`/`up` (pull-based, not rebuild-based).
 - The app may be configured via environment variables; keep `.env` as the
   single place for runtime configuration.
+- **`.env` is committed to the repo**, like everything else. Secrets exposure
+  is acceptable for this experiment — this repo never leaves this machine and
+  keys are expected to be cycled eventually. Do not add a secrets store, a
+  secret manager, or gitignore the env file "to be safe." The goal is that the
+  human can simply `git pull` where the code lives, then `compose up` /
+  `compose down` and watch the thing.
 
 ### 3. How the AI works (and does not work)
 
@@ -72,15 +78,19 @@ The project is complete when the repo contains:
 
 ## Human operations (end of the experiment)
 
-Once the human is satisfied:
+The human does not clone elsewhere or run anything in a shell beyond git and
+compose. The code lives on one machine; the human pulls it there and runs the
+stack:
 
 ```bash
+git pull
 docker compose pull
 docker compose up -d
 ```
 
-That is the whole human surface: pull the latest image from GHCR, bring the
-stack up, click the app.
+That is the whole human surface: pull the code, pull the latest image from
+GHCR, bring the stack up, click the app, and `docker compose down` when done
+checking in on what it is doing.
 
 ## What this experiment measures
 
