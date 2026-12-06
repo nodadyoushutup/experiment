@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Alert delivery · Bidwatch{% endblock %}
+
+{% block content %}
+<h1>Alert delivery complete</h1>
+
+<table class="summary">
+  <tbody>
+    <tr><th scope="row">Events considered</th><td>{{ summary.get('events', 0) }}</td></tr>
+    <tr><th scope="row">Delivered</th><td>{{ summary.get('delivered', 0) }}</td></tr>
+    <tr><th scope="row">Metered (over quota)</th><td>{{ summary.get('metered', 0) }}</td></tr>
+    <tr><th scope="row">Suppressed</th><td>{{ summary.get('suppressed', 0) }}</td></tr>
+  </tbody>
+</table>
+
+<p class="muted">
+  Every delivered alert also lands in the local outbox; the webhook channel is
+  used when a webhook URL is configured.
+</p>
+
+<div class="actions">
+  <a class="btn" href="{{ url_for('bidwatch.dashboard') }}">Back to dashboard</a>
+  <a class="btn btn-link" href="{{ url_for('bidwatch.events') }}">View events</a>
+</div>
+{% endblock %}

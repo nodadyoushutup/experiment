@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Sweep result · Bidwatch{% endblock %}
+
+{% block content %}
+<h1>Sweep complete</h1>
+<p class="big">{{ swept }} listing(s) swept</p>
+<p class="muted">
+  Due listings were fetched with the configured fetcher mode; new snapshots and
+  events were recorded. Deliver pending alerts to meter and dispatch them.
+</p>
+
+<div class="actions">
+  <a class="btn" href="{{ url_for('bidwatch.dashboard') }}">Back to dashboard</a>
+  <a class="btn btn-link" href="{{ url_for('bidwatch.events') }}">View events</a>
+  <form method="post" action="{{ url_for('bidwatch.deliver_alerts') }}" class="inline">
+    <button type="submit" class="btn btn-secondary">Deliver pending alerts</button>
+  </form>
+</div>
+{% endblock %}

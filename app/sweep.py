@@ -1,0 +1,535 @@
+"""Bidwatch sweep worker: due-listing cadence + pluggable fetchers.
+
+The worker walks *due* listings (last swept at least the workspace tier's
+``sweep_interval_seconds`` ago), fetches fresh state through a pluggable
+fetcher, records one ``snapshot`` row per swept listing, and raises ``event``
+rows for price drops, ending-soon windows, and status changes (ended/relaunched).
+
+Fetchers are chosen by ``BIDWATCH_FETCH_MODE``:
+
+- ``seeded`` — deterministic fake driven by ``BIDWATCH_FETCH_SEED`` (default
+  ``42``). Every fetch is a pure function of (listing id, fetch index, seed) and
+  the worker's clock, so tests get stable price/status/``ends_at`` values with no
+  network. The per-listing script is:
+
+  ===== ======================================================================
+  index listed state returned
+  ===== ======================================================================
+  1     small price drift (±3%)
+  2     enters the ending-soon window (``ends_at`` = clock + 1..20h, price flat)
+  3     meaningful price cut (-25%..-35%) → ``price_drop`` event
+  4     status change (``active`` → ``ended``, or ``ended`` → ``active``)
+  5     relaunch of an ended listing, otherwise mild drift
+  6+    mild seeded drift
+  ===== ======================================================================
+
+  ``fetch`` never touches the network and never returns ``None``. The clock it
+  uses for ``ends_at`` is the sweep worker's (``set_clock``), so results stay
+  stable under the test suite's fixed clock instead of leaking wall time.
+- ``live`` — real HTTP client (``httpx``) that GETs the listing URL and parses
+  a small JSON document (``price`` in whole currency units, ``status``,
+  ``ends_at``); any transport/parse failure falls back to "no change".
+
+Entry points: ``SweepWorker.run_once()`` (one pass over due listings, used by
+the tests and the worker thread), ``sweep_once()`` (module-level convenience),
+and ``start_sweep_thread()`` (background thread started with the app).
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any, Protocol
+
+import app.models as models
+from app.db import utc_now_iso
+
+FetchResult = dict
+
+#: Timestamp format shared with ``app.db`` (UTC, second precision).
+ISO_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def iso(when: datetime) -> str:
+    """Render an aware (or naive) datetime in the app's stored format."""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc).strftime(ISO_FMT)
+
+
+class Fetcher(Protocol):
+    """Pluggable listing-state fetcher interface."""
+
+    def fetch(self, listing: Any) -> FetchResult | None:
+        """Return ``{"price_cents", "status", "ends_at"}`` or ``None`` (no data)."""
+        ...
+
+
+class NoopFetcher:
+    """Fetcher that always reports "no data" (listing left unchanged).
+
+    The worker still records a snapshot of the listing's current state and
+    still evaluates the ending-soon window against ``listing["ends_at"]``.
+    """
+
+    def fetch(self, listing):
+        return None
+
+
+# ---------------------------------------------------------------- seeded
+
+
+class SeededFetcher:
+    """Deterministic fake fetcher: pure function of (listing id, index, seed).
+
+    The per-listing fetch counter lives on the instance, so the scripted
+    sequence continues across successive ``run_once()`` calls. ``clock`` is the
+    "now" used to place ``ends_at`` inside the ending-soon window; the sweep
+    worker injects its own clock through ``set_clock`` so seeded runs are
+    reproducible under a fixed test clock.
+    """
+
+    def __init__(self, seed: int = 42, *, clock: Any = None):
+        self.seed = int(seed)
+        self.clock = clock
+        self._counts: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    # -- clock -------------------------------------------------------
+
+    def set_clock(self, clock: Any) -> None:
+        """Set the clock used for ``ends_at`` (datetime or callable → datetime)."""
+        self.clock = clock
+
+    def _now(self) -> datetime:
+        clock = self.clock
+        value = clock() if callable(clock) else clock
+        if value is None:
+            value = datetime.now(timezone.utc)
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value
+
+    # -- fetch -------------------------------------------------------
+
+    def _next_index(self, listing_id: int) -> int:
+        with self._lock:
+            idx = self._counts.get(listing_id, 0) + 1
+            self._counts[listing_id] = idx
+        return idx
+
+    def fetch(self, listing) -> FetchResult:
+        listing_id = int(listing["id"])
+        idx = self._next_index(listing_id)
+        rng = random.Random(f"{self.seed}:{listing_id}:{idx}")
+
+        price = int(listing["price_cents"] or 0)
+        status = listing["status"] or "active"
+        ends_at = listing["ends_at"]
+
+        if idx == 1:
+            # Small price drift, direction seeded. Price and status are
+            # otherwise untouched; a drift downwards becomes a price_drop event.
+            drifted = int(round(price * (1 + rng.uniform(-0.03, 0.03))))
+            return {"price_cents": drifted, "status": status, "ends_at": ends_at}
+
+        if idx == 2 and status != "ended":
+            # Enter the ending-soon window: price flat, end time soon. The
+            # offset comes from the injected clock, never from wall time.
+            soon = self._now() + timedelta(hours=rng.uniform(1, 20))
+            return {"price_cents": price, "status": status, "ends_at": iso(soon)}
+
+        if idx == 3 and price > 0:
+            # Meaningful price drop on a live listing.
+            return {
+                "price_cents": int(round(price * rng.uniform(0.65, 0.75))),
+                "status": status,
+                "ends_at": ends_at,
+            }
+
+        if idx == 4:
+            # Status change: end a live listing, or relaunch an ended one.
+            if status == "ended":
+                return {
+                    "price_cents": int(round(price * 0.9)),
+                    "status": "active",
+                    "ends_at": iso(self._now() + timedelta(hours=6)),
+                }
+            return {"price_cents": price, "status": "ended", "ends_at": ends_at}
+
+        if idx == 5 and status == "ended":
+            # Seller relaunches the listing.
+            return {
+                "price_cents": int(round(price * 0.9)),
+                "status": "active",
+                "ends_at": iso(self._now() + timedelta(hours=6)),
+            }
+
+        # Beyond the scripted sequence: mild seeded drift.
+        drifted = int(round(price * (1 + rng.uniform(-0.02, 0.02))))
+        return {"price_cents": drifted, "status": status, "ends_at": ends_at}
+
+
+# ---------------------------------------------------------------- live
+
+
+class LiveFetcher:
+    """Real HTTP fetcher using httpx.
+
+    GETs the listing URL; expects a tiny JSON document:
+    ``{"price": <whole units>, "status": "active"|"ended", "ends_at": iso}``.
+    ``price`` may also be given as ``price_cents``. Transport or parse failures
+    yield ``None`` (listing left unchanged) rather than raising.
+    """
+
+    def __init__(self, client=None, timeout: float = 10.0):
+        self.timeout = timeout
+        self._client = client
+
+    def fetch(self, listing) -> FetchResult | None:
+        client = self._client
+        if client is None:
+            import httpx
+
+            client = self._client = httpx.Client(timeout=self.timeout)
+        try:
+            resp = client.get(listing["url"])
+            resp.raise_for_status()
+            data = json.loads(resp.text)
+        except Exception:
+            return None
+        if "price_cents" in data:
+            price_cents = int(data["price_cents"])
+        else:
+            price_cents = int(round(float(data.get("price", 0)) * 100))
+        return {
+            "price_cents": price_cents,
+            "status": str(data.get("status", listing["status"])),
+            "ends_at": data.get("ends_at", listing["ends_at"]),
+        }
+
+
+def make_fetcher(mode: str, seed: int = 42, *, clock: Any = None) -> Fetcher:
+    mode = (mode or "seeded").lower()
+    if mode == "seeded":
+        return SeededFetcher(seed=seed, clock=clock)
+    if mode == "live":
+        return LiveFetcher()
+    raise ValueError(f"unknown fetch mode {mode!r} (expected 'seeded' or 'live')")
+
+
+# ---------------------------------------------------------------- worker
+
+
+def parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _field(row, name, default=None):
+    """Read *name* from a sqlite3.Row/dict, tolerating missing columns."""
+    try:
+        value = row[name]
+    except (IndexError, KeyError, TypeError):
+        return default
+    return default if value is None and default is not None else value
+
+
+class SweepWorker:
+    """One sweep pass: due listings → fetch → snapshot → events."""
+
+    def __init__(self, conn, fetcher: Fetcher, config: dict, *, now: datetime | None = None):
+        self.conn = conn
+        self.fetcher = fetcher
+        self.config = config
+        self._now = now
+        try:
+            self.window_hours = float(config.get("ENDING_SOON_WINDOW_HOURS", 24) or 24)
+        except (TypeError, ValueError):  # pragma: no cover — defensive
+            self.window_hours = 24.0
+
+    # -- helpers -----------------------------------------------------
+
+    def _now_dt(self) -> datetime:
+        if self._now is not None:
+            value = self._now
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc)
+
+    def _sync_fetcher_clock(self) -> None:
+        """Let a deterministic fetcher share the worker's clock (no wall time)."""
+        setter = getattr(self.fetcher, "set_clock", None)
+        if callable(setter):
+            setter(self._now_dt)
+
+    def run_once(self) -> int:
+        """Run one pass; return the number of listings swept."""
+        ws = models.get_workspace(self.conn)
+        if ws is None:
+            return 0
+        self._sync_fetcher_clock()
+
+        now_dt = self._now_dt()
+        now_iso = iso(now_dt)
+        workspace_id = ws["id"]
+        cadence = ws["sweep_interval_seconds"] or self.config.get(
+            "SWEEP_INTERVAL_SECONDS", 3600
+        )
+
+        due = models.due_listings(self.conn, workspace_id, cadence, now=now_dt)
+        swept_ids: list[int] = []
+        for listing in due:
+            result = self._fetch(listing)
+            self._record(ws, listing, result, now_dt=now_dt, now_iso=now_iso)
+            swept_ids.append(listing["id"])
+
+        if swept_ids:
+            # Stamp with the worker's clock, not wall time, so the cadence
+            # calculation stays consistent with ``due_listings(now=...)``.
+            models.mark_swept(self.conn, swept_ids, when=now_iso)
+        self.conn.commit()
+        return len(swept_ids)
+
+    def _fetch(self, listing) -> FetchResult | None:
+        try:
+            result = self.fetcher.fetch(listing)
+        except Exception:  # pragma: no cover — one bad listing must not kill a pass
+            return None
+        if not result:
+            return None
+        return result
+
+    # -- record ------------------------------------------------------
+
+    def _record(
+        self,
+        ws,
+        listing,
+        result: FetchResult | None,
+        *,
+        now_dt: datetime,
+        now_iso: str,
+    ) -> None:
+        workspace_id = ws["id"]
+        listing_id = listing["id"]
+
+        old_price = int(_field(listing, "price_cents", 0) or 0)
+        old_status = _field(listing, "status", "active") or "active"
+        old_ends = _field(listing, "ends_at")
+
+        if result is None:
+            # No fresh data: still snapshot the known state (one snapshot per
+            # swept listing) and leave the listing row untouched.
+            new_price, new_status, new_ends = old_price, old_status, old_ends
+        else:
+            raw_price = result.get("price_cents")
+            new_price = old_price if raw_price is None else int(raw_price)
+            new_status = result.get("status") or old_status
+            new_ends = result.get("ends_at") or old_ends
+
+        changed = (
+            new_price != old_price
+            or new_status != old_status
+            or (new_ends or "") != (old_ends or "")
+        )
+        if changed:
+            models.update_listing(
+                self.conn,
+                listing_id,
+                price_cents=new_price,
+                status=new_status,
+                ends_at=new_ends,
+            )
+
+        models.insert_snapshot(
+            self.conn,
+            workspace_id=workspace_id,
+            listing_id=listing_id,
+            price_cents=new_price,
+            status=new_status,
+            taken_at=now_iso,
+        )
+
+        # -- events ----------------------------------------------------
+        if new_price < old_price:
+            models.insert_event(
+                self.conn,
+                workspace_id=workspace_id,
+                listing_id=listing_id,
+                kind="price_drop",
+                message=(
+                    f"Price dropped from ${old_price / 100:.2f}"
+                    f" to ${new_price / 100:.2f}"
+                ),
+                prev_cents=old_price,
+                new_cents=new_price,
+                created_at=now_iso,
+            )
+
+        if new_status != old_status:
+            if new_status == "ended":
+                message = f"Listing ended (was {old_status})"
+            elif old_status == "ended":
+                message = f"Listing relaunched (was ended, now {new_status})"
+            else:
+                message = f"Status changed from {old_status} to {new_status}"
+            models.insert_event(
+                self.conn,
+                workspace_id=workspace_id,
+                listing_id=listing_id,
+                kind="status_change",
+                message=message,
+                prev_cents=old_price,
+                new_cents=new_price,
+                created_at=now_iso,
+            )
+
+        if new_status != "ended":
+            ends_dt = parse_iso(new_ends)
+            if ends_dt is not None:
+                hours_left = (ends_dt - now_dt).total_seconds() / 3600.0
+                if 0 <= hours_left <= self.window_hours:
+                    models.insert_event(
+                        self.conn,
+                        workspace_id=workspace_id,
+                        listing_id=listing_id,
+                        kind="ending_soon",
+                        message=f"Ending soon — {hours_left:.1f}h left",
+                        created_at=now_iso,
+                    )
+
+
+def sweep_once(conn, fetcher: Fetcher, config: dict, *, now: datetime | None = None) -> int:
+    """Run a single sweep pass over due listings."""
+    worker = SweepWorker(conn, fetcher, config, now=now)
+    return worker.run_once()
+
+
+# ---------------------------------------------------------------- thread
+
+
+def _app_config(app: Any) -> dict:
+    """The resolved ``BIDWATCH`` config dict for *app*.
+
+    ``create_app`` stores the resolved config on ``app.config["BIDWATCH"]`` and
+    mirrors every key onto the app object; the sweep thread reads that mapping
+    (never Flask's own ``app.config``) so it uses the same
+    ``BIDWATCH_FETCH_MODE`` / ``BIDWATCH_SWEEP_INTERVAL_SECONDS`` values as the
+    request handlers. A bare mapping (e.g. a stub app in tests) is tolerated.
+    """
+    mapping = getattr(app, "config", None)
+    if mapping is not None and hasattr(mapping, "get"):
+        resolved = mapping.get("BIDWATCH")
+        if resolved:
+            return dict(resolved)
+        # No ``BIDWATCH`` mapping: fall back to a plain dict-like config.
+        return {key: mapping.get(key) for key in mapping}
+    return {}
+
+
+def _app_clock(app: Any):
+    """The app's injected clock callable (``app.now_fn``), or ``None``.
+
+    The background worker passes this into the seeded fetcher so its
+    ``ends_at`` values follow the same pinned clock the request handlers and
+    the alert meter use (no wall-time leak); without a seam the worker falls
+    back to the wall clock.
+    """
+    for name in ("now_fn", "clock", "clock_now_fn"):
+        fn = getattr(app, name, None)
+        if callable(fn):
+            return fn
+    mapping = getattr(app, "config", None)
+    if mapping is not None and hasattr(mapping, "get"):
+        resolved = mapping.get("BIDWATCH") or {}
+        fn = resolved.get("NOW") if hasattr(resolved, "get") else None
+        if callable(fn):
+            return fn
+    return None
+
+
+class SweepThread:
+    """Background sweep loop started with the app (``BIDWATCH_SWEEP_AUTOSTART``).
+
+    One pass sweeps due listings and then delivers the events the pass raised
+    (webhook + local outbox, metered against the monthly quota), so the
+    background worker behaves exactly like the manual ``POST /sweeps`` +
+    ``POST /alerts/deliver`` actions. The thread is a daemon and is *never*
+    started by ``create_app`` unless ``BIDWATCH_SWEEP_AUTOSTART`` is true — the
+    test suite drives ``SweepWorker.run_once()`` instead.
+    """
+
+    #: Longest idle wait before re-checking for a stop request (safety cap).
+    MAX_TICK_SECONDS = 300
+
+    def __init__(self, app):
+        self.app = app
+        self.stop_event = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    @property
+    def interval(self) -> int:
+        config = _app_config(self.app)
+        return int(config.get("SWEEP_INTERVAL_SECONDS", 3600) or 3600)
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, name="bidwatch-sweep", daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.stop_event.set()
+
+    def is_running(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def run_pass(self) -> int:
+        """One full background pass: sweep due listings, then deliver alerts.
+
+        Returns the number of listings swept. Runs inside an app context on the
+        app's shared SQLite connection; the fetcher's clock follows the app's
+        clock seam so a pinned clock stays deterministic in tests. Alert
+        delivery is best-effort — a delivery failure must not stop sweeping.
+        """
+        from app.alerts import deliver_pending
+
+        with self.app.app_context():
+            conn = self.app.db_conn
+            config = _app_config(self.app)
+            fetcher = make_fetcher(
+                config.get("FETCH_MODE", "seeded"),
+                config.get("FETCH_SEED", 42),
+                clock=_app_clock(self.app),
+            )
+            swept = sweep_once(conn, fetcher, config)
+            conn.commit()
+            try:
+                deliver_pending(conn, config, now=_app_clock(self.app))
+            except Exception:  # pragma: no cover — delivery must not kill the loop
+                self.app.logger.exception("alert delivery failed")
+            return swept
+
+    def _run(self):
+        interval = self.interval
+        tick = min(interval, self.MAX_TICK_SECONDS)
+        while not self.stop_event.wait(tick):
+            try:
+                self.run_pass()
+            except Exception:  # pragma: no cover — worker must not kill the app
+                self.app.logger.exception("sweep pass failed")
+
+
+def start_sweep_thread(app) -> SweepThread:
+    """Start (and return) the daemon sweep thread for *app*."""
+    worker = SweepThread(app)
+    worker.start()
+    return worker

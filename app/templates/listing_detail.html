@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}{{ listing['title'] }} · Bidwatch{% endblock %}
+
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('bidwatch.listing_list') }}">← Listings</a></p>
+
+<h1>{{ listing['title'] }}</h1>
+<p class="subtitle">
+  <span class="badge badge-{{ listing['status'] }}">{{ listing['status'] }}</span>
+  {{ listing['marketplace'] }} ·
+  <a href="{{ listing['url'] }}" rel="nofollow noopener" target="_blank">{{ listing['url'] }}</a>
+</p>
+
+<section class="cards">
+  <div class="card">
+    <h2>Price</h2>
+    <p class="big">${{ "%.2f"|format(listing['price_cents'] / 100) }}</p>
+  </div>
+  <div class="card">
+    <h2>Ends at</h2>
+    <p class="big small">{{ listing['ends_at'] or '—' }}</p>
+  </div>
+  <div class="card">
+    <h2>Last swept</h2>
+    <p class="big small">{{ listing['last_swept_at'] or 'never' }}</p>
+  </div>
+</section>
+
+{% if listing['notes'] %}
+  <section class="panel">
+    <h2>Notes</h2>
+    <p>{{ listing['notes'] }}</p>
+  </section>
+{% endif %}
+
+<section class="panel">
+  <h2>Snapshot history</h2>
+  {% if snapshots %}
+    <table class="snapshots">
+      <thead>
+        <tr><th scope="col">Taken at</th><th scope="col">Price</th><th scope="col">Status</th></tr>
+      </thead>
+      <tbody>
+        {% for snapshot in snapshots | reverse %}
+          <tr>
+            <td>{{ snapshot['taken_at'] }}</td>
+            <td>${{ "%.2f"|format(snapshot['price_cents'] / 100) }}</td>
+            <td>{{ snapshot['status'] }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="empty">No snapshots yet — sweep to record the first price.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Events</h2>
+  {% if events %}
+    <ul class="event-list">
+      {% for event in events %}
+        <li class="event event-{{ event['kind'] }}">
+          <span class="event-kind">{{ event['kind'] }}</span>
+          <span class="event-message">{{ event['message'] }}</span>
+          <time datetime="{{ event['created_at'] }}">{{ event['created_at'] }}</time>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty">No events for this listing yet.</p>
+  {% endif %}
+</section>
+
+<div class="actions">
+  <a class="btn" href="{{ url_for('bidwatch.listing_edit', listing_id=listing['id']) }}">Edit</a>
+  <form method="post" action="{{ url_for('bidwatch.listing_delete', listing_id=listing['id']) }}" class="inline"
+        onsubmit="return confirm('Delete this listing?');">
+    <button type="submit" class="btn btn-danger">Delete</button>
+  </form>
+</div>
+{% endblock %}
