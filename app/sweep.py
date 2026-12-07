@@ -244,6 +244,104 @@ def _field(row, name, default=None):
     return default if value is None and default is not None else value
 
 
+class _RowFetcherAdapter:
+    """Adapt an ``app.fetchers`` marketplace fetcher to the sweep contract.
+
+    ``app.fetchers`` answers one call with *every* listing row for a watch in
+    the canonical marketplace shape (``id``/``title``/``url``/``price``/
+    ``ends_at``, price in whole currency units), while :class:`SweepWorker`
+    asks for one listing at a time and expects ``{"price_cents", "status",
+    "ends_at"}`` (or ``None`` for "no fresh data").  The adapter refreshes the
+    row set once per pass (``begin_pass``) and serves each listing from it.
+
+    A fetcher that already speaks the per-listing interface is passed straight
+    through, so the worker keeps working with either kind.
+    """
+
+    def __init__(self, fetcher):
+        self.fetcher = fetcher
+        self._clock = None
+        self._rows: dict | None = None
+        self._per_listing = False
+
+    def __repr__(self) -> str:  # pragma: no cover — debug aid
+        return f"<_RowFetcherAdapter {self.fetcher!r}>"
+
+    # -- worker hooks ------------------------------------------------
+
+    def set_clock(self, clock) -> None:
+        """Share the worker's clock, forwarding it to the fetcher if it wants it."""
+        self._clock = clock
+        setter = getattr(self.fetcher, "set_clock", None)
+        if callable(setter):
+            setter(clock)
+
+    def begin_pass(self) -> None:
+        """Drop cached rows so the next ``fetch`` re-reads the marketplace."""
+        self._rows = None
+
+    def _now(self) -> datetime:
+        clock = self._clock
+        value = clock() if callable(clock) else clock
+        if value is None:
+            value = datetime.now(timezone.utc)
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value
+
+    # -- fetch -------------------------------------------------------
+
+    def fetch(self, listing) -> FetchResult | None:
+        if self._rows is not None:
+            # Rows already refreshed this pass: serve the listing from cache.
+            row = self._rows.get(listing["id"])
+            return None if row is None else self._listing_result(row, listing)
+        if self._per_listing:
+            rows = self.fetcher.fetch(listing)
+            return rows if isinstance(rows, dict) else None
+        rows = self.fetcher.fetch(listing)
+        if rows is None:
+            return None
+        if isinstance(rows, dict):
+            # Already a per-listing result: the fetcher speaks our contract.
+            self._per_listing = True
+            return rows
+        self._rows = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = row.get("id")
+            if key is None:
+                continue
+            self._rows[key] = row
+            try:
+                self._rows[int(key)] = row
+            except (TypeError, ValueError):
+                pass
+        row = self._rows.get(listing["id"])
+        return None if row is None else self._listing_result(row, listing)
+
+    def _listing_result(self, row, listing) -> FetchResult:
+        """Map one canonical marketplace row onto the per-listing result shape.
+
+        The marketplace row carries no ``status``, so the listing's own status
+        is kept (the worker then derives ``ending_soon`` from ``ends_at``);
+        a fetcher that does supply ``status`` overrides it.
+        """
+        old_ends = _field(listing, "ends_at")
+        price = row.get("price")
+        if price is None:
+            price_cents = int(_field(listing, "price_cents", 0) or 0)
+        else:
+            price_cents = int(round(float(price) * 100))
+        status = row.get("status") or _field(listing, "status", "active") or "active"
+        return {
+            "price_cents": price_cents,
+            "status": status,
+            "ends_at": row.get("ends_at") or old_ends,
+        }
+
+
 class SweepWorker:
     """One sweep pass: due listings → fetch → snapshot → events."""
 
@@ -266,10 +364,17 @@ class SweepWorker:
         return datetime.now(timezone.utc)
 
     def _sync_fetcher_clock(self) -> None:
-        """Let a deterministic fetcher share the worker's clock (no wall time)."""
+        """Let a deterministic fetcher share the worker's clock (no wall time).
+
+        Also opens a fresh pass on fetchers that batch their reads (the
+        marketplace-row adapter caches one row set per pass).
+        """
         setter = getattr(self.fetcher, "set_clock", None)
         if callable(setter):
             setter(self._now_dt)
+        starter = getattr(self.fetcher, "begin_pass", None)
+        if callable(starter):
+            starter()
 
     def run_once(self) -> int:
         """Run one pass; return the number of listings swept."""
@@ -501,15 +606,19 @@ class SweepThread:
         delivery is best-effort — a delivery failure must not stop sweeping.
         """
         from app.alerts import deliver_pending
+        from app.fetchers import get_fetcher
 
         with self.app.app_context():
             conn = self.app.db_conn
             config = _app_config(self.app)
-            fetcher = make_fetcher(
-                config.get("FETCH_MODE", "seeded"),
-                config.get("FETCH_SEED", 42),
-                clock=_app_clock(self.app),
-            )
+            # ``app.fetchers.get_fetcher`` resolves the mode (seeded|live) plus
+            # the marketplace URL/API key/timeout from the same resolved config
+            # the request handlers use. It answers with canonical marketplace
+            # rows, so it is wrapped in the per-listing adapter below.
+            fetcher = _RowFetcherAdapter(get_fetcher(config))
+            clock = _app_clock(self.app)
+            if clock is not None and callable(getattr(fetcher, "set_clock", None)):
+                fetcher.set_clock(clock)
             swept = sweep_once(conn, fetcher, config)
             conn.commit()
             try:

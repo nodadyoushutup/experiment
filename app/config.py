@@ -23,8 +23,28 @@ Variable                                Default
 ``BIDWATCH_LOG_LEVEL``                   ``info``
 =====================================  =========================================  ==
 
+The fetch-related keys are validated here, at load time (i.e. app-factory
+time via :func:`load_config`), so a misconfigured fetcher fails loudly instead
+of mid-sweep:
+
+- ``BIDWATCH_FETCH_MODE`` must be one of :data:`FETCH_MODES`
+  (``seeded``/``live``); anything else raises :class:`ConfigError`.
+- ``live`` mode additionally requires both ``BIDWATCH_MARKETPLACE_API_URL``
+  and ``BIDWATCH_MARKETPLACE_API_KEY``; missing either raises
+  :class:`ConfigError` naming the missing variable(s).
+
 Extensions beyond the §6 table (documented here so later stages can mirror
 them in ``.env.example``):
+
+``BIDWATCH_MARKETPLACE_API_URL``       empty — base URL of the marketplace
+                                        API the live fetcher queries
+                                        (``{url}/listings``); required in
+                                        ``live`` mode.
+``BIDWATCH_MARKETPLACE_API_KEY``       empty — credential sent on the live
+                                        fetcher's authenticated request;
+                                        required in ``live`` mode.
+``BIDWATCH_FETCH_TIMEOUT``             ``10`` — seconds to wait on a live
+                                        marketplace request before giving up.
 
 ``BIDWATCH_FETCH_SEED``                ``42``  — deterministic seed for the
                                         seeded fetcher mode (tests use this).
@@ -111,6 +131,19 @@ TIER_DEFAULT_KEYS = (
 
 DEFAULT_TIER = "pro"
 
+#: Fetch modes ``BIDWATCH_FETCH_MODE`` accepts: the seeded stub (default,
+#: deterministic fixtures) and the network-backed live fetcher.
+FETCH_MODES = ("seeded", "live")
+
+#: Default per-request timeout (seconds) for the live marketplace fetch.
+DEFAULT_FETCH_TIMEOUT = 10
+
+#: Fetch-mode keys with no default that ``live`` mode must provide.
+REQUIRED_LIVE_FETCH_KEYS = (
+    "MARKETPLACE_API_URL",
+    "MARKETPLACE_API_KEY",
+)
+
 _TRUE = {"1", "true", "yes", "on", "y", "t"}
 _FALSE = {"0", "false", "no", "off", "n", "f"}
 
@@ -132,6 +165,41 @@ def validate_tier(tier: str) -> str:
             f"(expected one of: {', '.join(sorted(TIER_DEFAULTS))})"
         )
     return tier
+
+
+def validate_fetch_mode(mode: str) -> str:
+    """Return *mode* unchanged, or raise :class:`ConfigError` when unknown."""
+    if mode not in FETCH_MODES:
+        raise ConfigError(
+            f"{ENV_PREFIX}FETCH_MODE={mode!r} is unknown "
+            f"(expected one of: {', '.join(FETCH_MODES)})"
+        )
+    return mode
+
+
+def validate_fetch_config(config: dict) -> dict:
+    """Validate the resolved fetch settings on *config*; return *config*.
+
+    The mode is validated for every value, so a typo in
+    ``BIDWATCH_FETCH_MODE`` fails at app-factory time rather than at sweep
+    time. ``live`` mode additionally needs a marketplace URL and API key:
+    the live fetcher has nothing to call (and nothing to authenticate with)
+    without them, so a missing one raises :class:`ConfigError` naming every
+    missing ``BIDWATCH_*`` variable at once.
+    """
+    mode = validate_fetch_mode(config["FETCH_MODE"])
+    if mode == "live":
+        missing = [
+            f"{ENV_PREFIX}{key}"
+            for key in REQUIRED_LIVE_FETCH_KEYS
+            if not config.get(key)
+        ]
+        if missing:
+            raise ConfigError(
+                f"{ENV_PREFIX}FETCH_MODE='live' requires "
+                f"{' and '.join(missing)} to be set"
+            )
+    return config
 
 
 def _lookup(env: dict, name: str):
@@ -331,6 +399,13 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
         "ALERT_UNIT_PRICE": _float(env, overrides, "ALERT_UNIT_PRICE", 0.005),
         "FETCH_MODE": _str(env, overrides, "FETCH_MODE", "seeded").lower(),
         "FETCH_SEED": _int(env, overrides, "FETCH_SEED", 42),
+        # Live-fetcher settings (see ``validate_fetch_config``): only required
+        # in ``live`` mode; harmless (empty) while the seeded stub is default.
+        "MARKETPLACE_API_URL": _str(env, overrides, "MARKETPLACE_API_URL", ""),
+        "MARKETPLACE_API_KEY": _str(env, overrides, "MARKETPLACE_API_KEY", ""),
+        "FETCH_TIMEOUT": _float(
+            env, overrides, "FETCH_TIMEOUT", DEFAULT_FETCH_TIMEOUT
+        ),
         # Injectable-clock seam: None => wall clock. ``BIDWATCH_NOW`` is the
         # env half; a ``{"NOW": ...}`` override beats it (normalize_overrides
         # already coerced the override; the env value is coerced here).
@@ -367,4 +442,6 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
     for key, value in overrides.items():
         config[key] = value
     config["TIER"] = tier
-    return config
+    # Fetch settings are validated here, at load (app-factory) time: an unknown
+    # mode, or ``live`` without a URL/key, must not wait for the sweep loop.
+    return validate_fetch_config(config)
