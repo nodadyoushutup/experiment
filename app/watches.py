@@ -381,12 +381,14 @@ def create_watch():
 @bp.route("", methods=["GET"])
 @bp.route("/", methods=["GET"])
 def list_watches():
-    """List watches; optional ``?active=`` and ``?q=`` filters (default active-only).
+    """List watches; optional ``?active=``, ``?q=``, ``?sort=``, ``?order=``.
 
     ``active`` values: omitted/``1``/``true`` → active only; ``0``/``false`` →
     inactive only; ``all`` → every row. Anything else is ``400``.
     ``q`` is an optional case-insensitive substring match on ``url``; empty
     ``q`` is ignored and combines with ``active``.
+    ``sort``: ``created_at`` (default), ``target_price``, or ``url``.
+    ``order``: ``desc`` (default) or ``asc``.
     """
     raw = request.args.get("active")
     if raw is None or raw == "":
@@ -402,8 +404,14 @@ def list_watches():
         else:
             return jsonify({"errors": ["active must be 1, 0, true, false, or all"]}), 400
     q = request.args.get("q")
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    order = (request.args.get("order") or "desc").strip().lower()
+    if sort not in ("created_at", "target_price", "url"):
+        return jsonify({"errors": ["sort must be created_at, target_price, or url"]}), 400
+    if order not in ("asc", "desc"):
+        return jsonify({"errors": ["order must be asc or desc"]}), 400
     rows = models.list_watches_filtered(
-        current_app.db_conn, active=active, q=q
+        current_app.db_conn, active=active, q=q, sort=sort, order=order
     )
     return jsonify([_watch_json(row) for row in rows])
 

@@ -433,16 +433,27 @@ def list_active_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+_WATCH_SORT_COLUMNS = {
+    "created_at": "created_at",
+    "target_price": "target_price",
+    "url": "url",
+}
+_WATCH_SORT_ORDERS = {"asc": "ASC", "desc": "DESC"}
+
+
 def list_watches_filtered(
     conn: sqlite3.Connection,
     *,
     active: bool | None,
     q: str | None = None,
+    sort: str = "created_at",
+    order: str = "desc",
 ) -> list[sqlite3.Row]:
-    """Watches newest first; ``active`` True/False filters, ``None`` returns all.
+    """Watches with optional ``active`` / ``q`` filters and whitelist sort.
 
     Optional ``q`` applies a case-insensitive substring match on ``url``.
-    Empty/whitespace ``q`` is ignored.
+    Empty/whitespace ``q`` is ignored. ``sort`` / ``order`` must already be
+    validated by the caller (whitelist only — never raw SQL fragments).
     """
     needle = (q or "").strip()
     clauses: list[str] = []
@@ -454,8 +465,10 @@ def list_watches_filtered(
         clauses.append("LOWER(url) LIKE ?")
         params.append(f"%{needle.casefold()}%")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    column = _WATCH_SORT_COLUMNS.get(sort, "created_at")
+    direction = _WATCH_SORT_ORDERS.get(order, "DESC")
     return conn.execute(
-        f"SELECT * FROM watch {where} ORDER BY created_at DESC, id DESC",
+        f"SELECT * FROM watch {where} ORDER BY {column} {direction}, id DESC",
         params,
     ).fetchall()
 
