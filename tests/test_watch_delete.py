@@ -34,3 +34,16 @@ def test_delete_unknown_watch_returns_404(client):
     body = resp.get_json()
     assert body is not None
     assert "error" in body
+
+
+def test_delete_watch_trailing_slash(client, conn):
+    created = _create(client, url="https://ebay.test/i/DEL2")
+    assert created.status_code == 201
+    watch_id = created.get_json()["id"]
+
+    resp = client.delete(f"/api/watches/{watch_id}/")
+
+    assert resp.status_code == 204
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM watch WHERE id = ?", (watch_id,)
+    ).fetchone()["n"] == 0
