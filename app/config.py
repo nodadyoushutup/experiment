@@ -37,6 +37,10 @@ them in ``.env.example``):
                                         but does not deliver it.
 ``BIDWATCH_VALUE_HISTORY_DAYS``        ``30``  — window (days) for the value
                                         history chart on the workspace page.
+``BIDWATCH_ALERT_WEBHOOK_TIMEOUT``     ``5``  — webhook POST timeout, in
+                                        seconds. Parsed as a number; an empty
+                                        value (like the URL) means "unset" and
+                                        falls back to the ``5`` default.
 ``BIDWATCH_TEMPLATE_DIR``              package ``app/templates`` — Jinja search
                                         root (later stages may point it elsewhere).
 ``BIDWATCH_STATIC_DIR``                package ``app/static`` — static root.
@@ -332,6 +336,12 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
         # already coerced the override; the env value is coerced here).
         "NOW": coerce_now(now_raw),
         "ALERT_WEBHOOK_URL": _str(env, overrides, "ALERT_WEBHOOK_URL", ""),
+        # Webhook POST timeout, in seconds. An empty value is treated as unset
+        # (falls back to the 5s default) just like an empty URL disables
+        # webhook delivery.
+        "ALERT_WEBHOOK_TIMEOUT": _float(
+            env, overrides, "ALERT_WEBHOOK_TIMEOUT", 5.0
+        ),
         "LOG_LEVEL": _str(env, overrides, "LOG_LEVEL", "info").lower(),
         "SWEEP_AUTOSTART": _bool(env, overrides, "SWEEP_AUTOSTART", False),
         "ENDING_SOON_WINDOW_HOURS": _int(
