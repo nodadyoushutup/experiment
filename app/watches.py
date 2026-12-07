@@ -478,10 +478,20 @@ def _ending_soon_alert_json(watch) -> dict:
 @alerts_bp.get("")
 @alerts_bp.get("/")
 def list_alerts():
-    """Return persisted alerts; ``?type=ending_soon`` filters to one-shot fires."""
-    alert_type = (request.args.get("type") or "").strip()
+    """Return persisted alerts.
+
+    ``?type=`` (default / ``ending_soon``): ending-soon one-shot fires from
+    ``watch``. ``type=price_drop``: rows from ``watch_alert``. Unknown types
+    return an empty list.
+    """
+    alert_type = (request.args.get("type") or "").strip() or "ending_soon"
     conn = current_app.db_conn
-    if alert_type and alert_type != "ending_soon":
+    if alert_type == "price_drop":
+        rows = conn.execute(
+            "SELECT * FROM watch_alert ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+        return jsonify([_alert_json(row) for row in rows])
+    if alert_type != "ending_soon":
         return jsonify([])
     rows = conn.execute(
         "SELECT * FROM watch WHERE ending_soon_notified_at IS NOT NULL "
