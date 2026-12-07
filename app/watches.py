@@ -586,21 +586,32 @@ def list_alerts():
 
     ``?type=`` (default / ``ending_soon``): ending-soon one-shot fires from
     ``watch``. ``type=price_drop``: rows from ``watch_alert``. Unknown types
-    return an empty list. Optional ``limit`` (default 50, max 100) and
-    ``offset`` (>=0) paginate the matching collection; response includes
-    ``alerts`` and ``total``.
+    return an empty list. Optional ``sort`` (``created_at`` default, or
+    ``price``) and ``order`` (``desc`` default, or ``asc``) control the
+    ordering; invalid values are ``400``. Optional ``limit`` (default 50, max
+    100) and ``offset`` (>=0) paginate the matching collection; response
+    includes ``alerts`` and ``total``.
     """
     alert_type = (request.args.get("type") or "").strip() or "ending_soon"
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    order = (request.args.get("order") or "desc").strip().lower()
+    if sort not in ("created_at", "price"):
+        return jsonify({"errors": ["sort must be created_at or price"]}), 400
+    if order not in ("asc", "desc"):
+        return jsonify({"errors": ["order must be asc or desc"]}), 400
     limit, offset, paging_error = _parse_paging(request.args)
     if paging_error is not None:
         return jsonify(paging_error[0]), paging_error[1]
     if limit is None:
         limit = 50
     conn = current_app.db_conn
+    direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
         total = conn.execute("SELECT COUNT(*) FROM watch_alert").fetchone()[0]
+        sort_column = "new_price" if sort == "price" else "created_at"
         rows = conn.execute(
-            "SELECT * FROM watch_alert ORDER BY created_at DESC, id DESC "
+            f"SELECT * FROM watch_alert "
+            f"ORDER BY {sort_column} {direction}, id {direction} "
             "LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
@@ -610,9 +621,12 @@ def list_alerts():
     total = conn.execute(
         "SELECT COUNT(*) FROM watch WHERE ending_soon_notified_at IS NOT NULL"
     ).fetchone()[0]
+    sort_column = (
+        "current_price_cents" if sort == "price" else "ending_soon_notified_at"
+    )
     rows = conn.execute(
         "SELECT * FROM watch WHERE ending_soon_notified_at IS NOT NULL "
-        "ORDER BY ending_soon_notified_at DESC, id DESC LIMIT ? OFFSET ?",
+        f"ORDER BY {sort_column} {direction}, id {direction} LIMIT ? OFFSET ?",
         (limit, offset),
     ).fetchall()
     return jsonify(
