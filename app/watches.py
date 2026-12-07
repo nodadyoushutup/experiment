@@ -581,6 +581,31 @@ def _ending_soon_alert_json(watch) -> dict:
     }
 
 
+
+def _parse_since_until():
+    """Parse optional ``since``/``until`` ISO timestamps; return bounds or error.
+
+    Returns ``(since, until, error_response)``. Bounds are compared as strings
+    against ISO ``created_at`` / ``ending_soon_notified_at`` values.
+    """
+    since = (request.args.get("since") or "").strip() or None
+    until = (request.args.get("until") or "").strip() or None
+    for label, raw in (("since", since), ("until", until)):
+        if raw is None:
+            continue
+        # Minimal ISO-8601 sanity: must parse via fromisoformat after Z→+00:00.
+        try:
+            from datetime import datetime
+            # Query strings turn "+" into space; normalize before parse.
+            normalized = raw.replace(" ", "+").replace("Z", "+00:00")
+            datetime.fromisoformat(normalized)
+        except ValueError:
+            return None, None, (jsonify({"errors": [f"{label} must be an ISO-8601 timestamp"]}), 400)
+    if since and until and since > until:
+        return None, None, (jsonify({"errors": ["since must be <= until"]}), 400)
+    return since, until, None
+
+
 @alerts_bp.get("")
 @alerts_bp.get("/")
 def list_alerts():
@@ -601,6 +626,9 @@ def list_alerts():
         return jsonify({"errors": ["sort must be created_at or price"]}), 400
     if order not in ("asc", "desc"):
         return jsonify({"errors": ["order must be asc or desc"]}), 400
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return range_err
     limit, offset, paging_error = _parse_paging(request.args)
     if paging_error is not None:
         return jsonify(paging_error[0]), paging_error[1]
@@ -609,27 +637,47 @@ def list_alerts():
     conn = current_app.db_conn
     direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
-        total = conn.execute("SELECT COUNT(*) FROM watch_alert").fetchone()[0]
+        where = ["1=1"]
+        params: list[object] = []
+        if since:
+            where.append("created_at >= ?")
+            params.append(since)
+        if until:
+            where.append("created_at <= ?")
+            params.append(until)
+        where_sql = " AND ".join(where)
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert WHERE {where_sql}", params
+        ).fetchone()[0]
         sort_column = "new_price" if sort == "price" else "created_at"
         rows = conn.execute(
-            f"SELECT * FROM watch_alert "
+            f"SELECT * FROM watch_alert WHERE {where_sql} "
             f"ORDER BY {sort_column} {direction}, id {direction} "
             "LIMIT ? OFFSET ?",
-            (limit, offset),
+            [*params, limit, offset],
         ).fetchall()
         return jsonify({"alerts": [_alert_json(row) for row in rows], "total": int(total)})
     if alert_type != "ending_soon":
         return jsonify({"alerts": [], "total": 0})
+    where = ["ending_soon_notified_at IS NOT NULL"]
+    params = []
+    if since:
+        where.append("ending_soon_notified_at >= ?")
+        params.append(since)
+    if until:
+        where.append("ending_soon_notified_at <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where)
     total = conn.execute(
-        "SELECT COUNT(*) FROM watch WHERE ending_soon_notified_at IS NOT NULL"
+        f"SELECT COUNT(*) FROM watch WHERE {where_sql}", params
     ).fetchone()[0]
     sort_column = (
         "current_price_cents" if sort == "price" else "ending_soon_notified_at"
     )
     rows = conn.execute(
-        "SELECT * FROM watch WHERE ending_soon_notified_at IS NOT NULL "
+        f"SELECT * FROM watch WHERE {where_sql} "
         f"ORDER BY {sort_column} {direction}, id {direction} LIMIT ? OFFSET ?",
-        (limit, offset),
+        [*params, limit, offset],
     ).fetchall()
     return jsonify(
         {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
