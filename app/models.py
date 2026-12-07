@@ -434,17 +434,29 @@ def list_active_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def list_watches_filtered(
-    conn: sqlite3.Connection, *, active: bool | None
+    conn: sqlite3.Connection,
+    *,
+    active: bool | None,
+    q: str | None = None,
 ) -> list[sqlite3.Row]:
-    """Watches newest first; ``active`` True/False filters, ``None`` returns all."""
-    if active is None:
-        return conn.execute(
-            "SELECT * FROM watch ORDER BY created_at DESC, id DESC"
-        ).fetchall()
-    flag = 1 if active else 0
+    """Watches newest first; ``active`` True/False filters, ``None`` returns all.
+
+    Optional ``q`` applies a case-insensitive substring match on ``url``.
+    Empty/whitespace ``q`` is ignored.
+    """
+    needle = (q or "").strip()
+    clauses: list[str] = []
+    params: list[object] = []
+    if active is not None:
+        clauses.append("active = ?")
+        params.append(1 if active else 0)
+    if needle:
+        clauses.append("LOWER(url) LIKE ?")
+        params.append(f"%{needle.casefold()}%")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return conn.execute(
-        "SELECT * FROM watch WHERE active = ? ORDER BY created_at DESC, id DESC",
-        (flag,),
+        f"SELECT * FROM watch {where} ORDER BY created_at DESC, id DESC",
+        params,
     ).fetchall()
 
 
