@@ -1,0 +1,43 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.tmpenv/
+.venv/
+venv/
+env/
+ENV/
+
+# pytest / test tooling caches
+.pytest_cache/
+.cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases (incl. the bidwatch fallback DB)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Editors / OS cruft
+.idea/
+.vscode/
+*.swp
+.DS_Store

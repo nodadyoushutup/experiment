@@ -1,0 +1,513 @@
+/* Bidwatch — minimal stylesheet for the Flask skeleton. */
+
+:root {
+  --fg: #1c2024;
+  --muted: #6b7280;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --border: #dfe3e8;
+  --accent: #1f6feb;
+  --accent-fg: #ffffff;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --danger: #b42318;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Header / nav */
+
+.site-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-right: auto;
+}
+
+.site-nav a {
+  padding: 0.2rem 0.35rem;
+  border-radius: 4px;
+}
+
+.site-nav a.active {
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+.header-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* Layout */
+
+.container {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  max-width: 960px;
+  margin: 2rem auto 0;
+  padding: 1rem 1.25rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  border-top: 1px solid var(--border);
+}
+
+/* Forms and buttons */
+
+form.inline {
+  display: inline;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-weight: 600;
+}
+
+input,
+select,
+textarea {
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+button,
+.btn {
+  display: inline-block;
+  padding: 0.4rem 0.75rem;
+  font: inherit;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.btn-secondary {
+  color: var(--fg);
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+button:hover,
+.btn:hover {
+  opacity: 0.9;
+  text-decoration: none;
+}
+
+/* Flashes */
+
+.flashes {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.flash {
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.flash-success {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.flash-warning {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.flash-error,
+.flash-danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+/* Tables and lists */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+}
+
+th,
+td {
+  padding: 0.5rem 0.6rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+/* Misc */
+
+.muted {
+  color: var(--muted);
+}
+
+.empty {
+  padding: 1rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+}
+
+/* Panels, cards and stacked layout */
+
+.panel,
+.card {
+  padding: 1rem;
+  margin-bottom: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.card {
+  flex: 1 1 14rem;
+  margin-bottom: 0;
+}
+
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.cards .card p:last-child,
+.panel > *:last-child {
+  margin-bottom: 0;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+}
+
+.breadcrumb {
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.subtitle {
+  margin-top: -0.5rem;
+  color: var(--muted);
+}
+
+.big {
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.big.small {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+/* Summary definition lists (listing detail / workspace overview) */
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.summary dt {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.summary dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* Listing / snapshot / history lists */
+
+.listings,
+.snapshots,
+.history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.listings > li,
+.snapshots > li,
+.history > li {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.listings > li:last-child,
+.snapshots > li:last-child,
+.history > li:last-child {
+  border-bottom: 0;
+}
+
+/* Filters (search form on the workspace / listings views) */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.filters label {
+  margin-bottom: 0.25rem;
+}
+
+.filters .btn {
+  margin-bottom: 0.1rem;
+}
+
+/* Form validation errors */
+
+.errors {
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem 0.5rem 1.75rem;
+  color: var(--danger);
+  background: #fdf3f2;
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+}
+
+/* Secondary / destructive / link buttons */
+
+.btn-danger {
+  color: var(--accent-fg);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.btn-link {
+  padding: 0.2rem 0.35rem;
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.btn-link:hover {
+  background: var(--bg);
+  text-decoration: underline;
+}
+
+/* Badges and status colouring */
+
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.badge-price_drop,
+.badge-price-drop,
+.status-ended {
+  color: var(--danger);
+  border-color: #f0c2bd;
+  background: #fdf3f2;
+}
+
+.badge-ending_soon,
+.badge-ending-soon {
+  color: var(--warn);
+  border-color: #ecdaa8;
+  background: #fdf8ec;
+}
+
+.badge-status_change,
+.badge-status-change {
+  color: var(--accent);
+  border-color: #bcd3f7;
+  background: #eef4fe;
+}
+
+.badge-active,
+.status-active {
+  color: var(--ok);
+  border-color: #b7dfc2;
+  background: #eef8f1;
+}
+
+.badge-cancelled,
+.status-cancelled {
+  color: var(--muted);
+}
+
+/* Event feed */
+
+.event-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 4px;
+}
+
+.event-price_drop,
+.event-price-drop {
+  border-left-color: var(--danger);
+}
+
+.event-ending_soon,
+.event-ending-soon {
+  border-left-color: var(--warn);
+}
+
+.event-status_change,
+.event-status-change {
+  border-left-color: var(--accent);
+}
+
+.event-kind {
+  font-weight: 600;
+}
+
+.event-message {
+  flex: 1 1 16rem;
+}
+
+/* Monthly alert-quota meter */
+
+.meter {
+  position: relative;
+  display: inline-block;
+  width: 10rem;
+  max-width: 100%;
+  height: 0.6rem;
+  overflow: hidden;
+  vertical-align: middle;
+  background: var(--border);
+  border-radius: 999px;
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.meter.is-full .meter-fill,
+.meter-fill.is-over {
+  background: var(--danger);
+}
+
+/* Narrow screens */
+
+@media (max-width: 40rem) {
+  .site-header,
+  .header-actions {
+    align-items: flex-start;
+  }
+
+  .container {
+    padding: 1rem;
+  }
+
+  .cards,
+  .summary {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+}

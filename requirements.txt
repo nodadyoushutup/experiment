@@ -1,0 +1,25 @@
+# Bidwatch — pinned runtime + test dependencies (DESIGN.md §2, §4, §5).
+#
+# Install into a fresh venv:
+#   python -m venv .venv && source .venv/bin/activate
+#   pip install -r requirements.txt
+#
+# Verify with the canonical loop (DESIGN.md §5, README ground rule 3 — tests
+# only, the app is never started as a live/long-running server):
+#   python -m pytest tests/ -v
+
+# --- runtime: web app + templates -------------------------------------------
+# Flask pulls in Jinja2 (server-rendered templates) and Werkzeug (test client).
+flask==3.0.3
+jinja2==3.1.4
+
+# --- runtime: alert delivery webhook ----------------------------------------
+# Chosen HTTP client for BIDWATCH_ALERT_WEBHOOK_URL delivery (DESIGN.md §2).
+# Tests stub/mock it and assert the local outbox instead of calling the network.
+httpx==0.27.2
+
+# --- runtime: WSGI server (Stage 3+; unused by the pytest suite) ------------
+gunicorn==23.0.0
+
+# --- test -------------------------------------------------------------------
+pytest==8.3.3

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Not found · Bidwatch{% endblock %}
+
+{% block content %}
+<h1>404 — not found</h1>
+<p class="muted">That listing or page does not exist in this workspace.</p>
+<div class="actions">
+  <a class="btn" href="{{ url_for('bidwatch.dashboard') }}">Back to dashboard</a>
+  <a class="btn btn-link" href="{{ url_for('bidwatch.listing_list') }}">Browse listings</a>
+</div>
+{% endblock %}

@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Listings · Bidwatch{% endblock %}
+
+{% block content %}
+<h1>Tracked listings</h1>
+
+<form method="get" action="{{ url_for('bidwatch.listing_list') }}" class="filters">
+  <label>
+    Search
+    <input type="search" name="search" value="{{ search }}" placeholder="title, marketplace, or URL">
+  </label>
+  <label>
+    Status
+    <select name="status">
+      <option value="" {{ 'selected' if not status else '' }}>All</option>
+      <option value="active" {{ 'selected' if status == 'active' else '' }}>Active</option>
+      <option value="ended" {{ 'selected' if status == 'ended' else '' }}>Ended</option>
+    </select>
+  </label>
+  <button type="submit" class="btn">Search</button>
+  {% if search or status %}
+    <a class="btn btn-link" href="{{ url_for('bidwatch.listing_list') }}">Clear</a>
+  {% endif %}
+  <a class="btn btn-secondary" href="{{ url_for('bidwatch.listing_new') }}">Add listing</a>
+</form>
+
+{% if search %}
+  <p class="muted">{{ listings | length }} result(s) for “{{ search }}”.</p>
+{% endif %}
+
+{% if listings %}
+  <table class="listings">
+    <thead>
+      <tr>
+        <th scope="col">Title</th>
+        <th scope="col">Marketplace</th>
+        <th scope="col">Status</th>
+        <th scope="col">Price</th>
+        <th scope="col">Ends at</th>
+        <th scope="col">Last swept</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for listing in listings %}
+        <tr class="status-{{ listing['status'] }}">
+          <td>
+            <a href="{{ url_for('bidwatch.listing_detail', listing_id=listing['id']) }}">{{ listing['title'] }}</a>
+          </td>
+          <td>{{ listing['marketplace'] }}</td>
+          <td><span class="badge badge-{{ listing['status'] }}">{{ listing['status'] }}</span></td>
+          <td>${{ "%.2f"|format(listing['price_cents'] / 100) }}</td>
+          <td>{{ listing['ends_at'] or '—' }}</td>
+          <td>{{ listing['last_swept_at'] or 'never' }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p class="empty">
+    {% if search or status %}
+      No listings match the current search.
+    {% else %}
+      No listings yet — <a href="{{ url_for('bidwatch.listing_new') }}">add your first one</a>.
+    {% endif %}
+  </p>
+{% endif %}
+{% endblock %}

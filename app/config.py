@@ -1,0 +1,360 @@
+"""Bidwatch configuration layer (DESIGN.md §6).
+
+Every runtime setting is an environment variable prefixed with ``BIDWATCH_``.
+Per-tier defaults (listing limit, sweep cadence, monthly alert quota) are keyed
+off the workspace tier from ``BIDWATCH_TIER`` and can each be overridden by an
+explicit env var of the same name.
+
+§6 table (authority):
+
+=====================================  =========================================  ==
+Variable                                Default
+=====================================  =========================================  ==
+``BIDWATCH_SECRET_KEY``                 ``dev-secret``
+``BIDWATCH_PORT``                        ``8080``
+``BIDWATCH_DB_PATH``                     ``/data/bidwatch.db``
+``BIDWATCH_TIER``                        ``pro``  (free/pro/business)
+``BIDWATCH_LISTING_LIMIT``               per-tier ``20``/``200``/``1000``
+``BIDWATCH_SWEEP_INTERVAL_SECONDS``     per-tier ``86400``/``3600``/``900``
+``BIDWATCH_ALERT_QUOTA_MONTHLY``         per-tier ``100``/``1000``/``10000``
+``BIDWATCH_ALERT_UNIT_PRICE``            ``0.005``
+``BIDWATCH_FETCH_MODE``                  ``seeded``  (seeded/live)
+``BIDWATCH_ALERT_WEBHOOK_URL``           empty
+``BIDWATCH_LOG_LEVEL``                   ``info``
+=====================================  =========================================  ==
+
+Extensions beyond the §6 table (documented here so later stages can mirror
+them in ``.env.example``):
+
+``BIDWATCH_FETCH_SEED``                ``42``  — deterministic seed for the
+                                        seeded fetcher mode (tests use this).
+``BIDWATCH_SWEEP_AUTOSTART``           ``false`` — start the sweep worker
+                                        background thread with the app.
+``BIDWATCH_ENDING_SOON_WINDOW_HOURS``  ``24``  — ending-soon window threshold.
+``BIDWATCH_OVER_QUOTA``                ``meter`` — ``meter`` delivers over-quota
+                                        alerts (metered at unit price, counted in
+                                        ``usage``); ``suppress`` records the alert
+                                        but does not deliver it.
+``BIDWATCH_VALUE_HISTORY_DAYS``        ``30``  — window (days) for the value
+                                        history chart on the workspace page.
+``BIDWATCH_TEMPLATE_DIR``              package ``app/templates`` — Jinja search
+                                        root (later stages may point it elsewhere).
+``BIDWATCH_STATIC_DIR``                package ``app/static`` — static root.
+``BIDWATCH_NOW``                       unset — ISO-8601 clock override (test/dev
+                                        seam for ``app.clock``; injected clocks
+                                        win over it).
+
+``NOW`` is part of the resolved config dict (``None`` when unset) so
+``create_app`` can hand it to ``app.clock.configure_clock``: a ``{"NOW": ...}``
+override beats ``BIDWATCH_NOW`` in the environment, which beats the wall clock.
+A malformed ``BIDWATCH_NOW`` raises :class:`ConfigError` at load time rather
+than silently falling back to wall time.
+
+Precedence, highest first:
+
+1. ``overrides`` — bare config names (``{"DB_PATH": ..., "NOW": ...}``), also
+   accepted with the ``BIDWATCH_`` prefix or in lower case;
+2. the ``BIDWATCH_*`` environment;
+3. :data:`TIER_DEFAULTS` — per-tier listing limit / sweep cadence / monthly
+   alert quota for the *environment's* tier.
+
+Per-tier defaults are derived from ``BIDWATCH_TIER`` — the plan the process is
+configured to run on — *before* overrides are layered on, so a ``TIER`` override
+alone only relabels the workspace: the listing limit, sweep cadence and monthly
+quota stay on the environment tier's numbers. Naming one of those three keys
+explicitly (env or override) always wins over the tier default, and
+``tests/conftest.env_from_overrides`` exists to turn a ``{"TIER": "free"}``
+override into the matching ``BIDWATCH_*`` environment so that tier's defaults
+follow it.
+"""
+
+from __future__ import annotations
+
+import os
+
+from datetime import date, datetime
+
+from pathlib import Path
+
+ENV_PREFIX = "BIDWATCH_"
+
+#: Per-tier defaults keyed off ``BIDWATCH_TIER`` (§1 plan tiers / §6 table).
+TIER_DEFAULTS = {
+    "free": {
+        "LISTING_LIMIT": 20,
+        "SWEEP_INTERVAL_SECONDS": 86400,
+        "ALERT_QUOTA_MONTHLY": 100,
+    },
+    "pro": {
+        "LISTING_LIMIT": 200,
+        "SWEEP_INTERVAL_SECONDS": 3600,
+        "ALERT_QUOTA_MONTHLY": 1000,
+    },
+    "business": {
+        "LISTING_LIMIT": 1000,
+        "SWEEP_INTERVAL_SECONDS": 900,
+        "ALERT_QUOTA_MONTHLY": 10000,
+    },
+}
+
+#: Keys whose default is derived from the tier (§6). Naming one of these
+#: explicitly (env or override) suppresses the tier derivation for that key.
+TIER_DEFAULT_KEYS = (
+    "LISTING_LIMIT",
+    "SWEEP_INTERVAL_SECONDS",
+    "ALERT_QUOTA_MONTHLY",
+)
+
+DEFAULT_TIER = "pro"
+
+_TRUE = {"1", "true", "yes", "on", "y", "t"}
+_FALSE = {"0", "false", "no", "off", "n", "f"}
+
+
+class ConfigError(RuntimeError):
+    """Raised when an env var holds a value that cannot be parsed."""
+
+
+def tier_limits(tier: str) -> dict:
+    """Per-tier defaults for *tier*, falling back to the pro defaults."""
+    return dict(TIER_DEFAULTS.get(tier, TIER_DEFAULTS[DEFAULT_TIER]))
+
+
+def validate_tier(tier: str) -> str:
+    """Return *tier* unchanged, or raise :class:`ConfigError` when unknown."""
+    if tier not in TIER_DEFAULTS:
+        raise ConfigError(
+            f"{ENV_PREFIX}TIER={tier!r} is unknown "
+            f"(expected one of: {', '.join(sorted(TIER_DEFAULTS))})"
+        )
+    return tier
+
+
+def _lookup(env: dict, name: str):
+    return env.get(ENV_PREFIX + name)
+
+
+def _env_has(env: dict, name: str) -> bool:
+    """True when ``BIDWATCH_<name>`` is set to a non-empty value in *env*."""
+    raw = _lookup(env, name)
+    return raw is not None and raw != ""
+
+
+def normalize_overrides(values: dict | None = None) -> dict:
+    """Normalize an overrides/config mapping into bare ``BIDWATCH_*`` names.
+
+    Keys are upper-cased and any ``BIDWATCH_`` prefix stripped (``"db_path"``,
+    ``"DB_PATH"`` and ``"BIDWATCH_DB_PATH"`` all mean ``DB_PATH``). A ``NOW``
+    value is run through :func:`coerce_now` so a malformed ISO string is a
+    :class:`ConfigError` and a good one reaches ``app.clock`` as a
+    ``datetime``. Values keep their Python type (``{"PORT": 9000}`` stays an
+    ``int``).
+    """
+    normalized: dict = {}
+    for key, value in (values or {}).items():
+        name = str(key).upper()
+        if name.startswith(ENV_PREFIX):
+            name = name[len(ENV_PREFIX):]
+        if name == "NOW":
+            value = coerce_now(value)
+        normalized[name] = value
+    return normalized
+
+
+def _pick(env: dict, overrides: dict, name: str):
+    """Resolve *name*: an explicit override else the env var else ``None``.
+
+    Returns ``(found, value)`` so callers can tell an explicit override apart
+    from a default (which matters for tier derivation and for ``NOW``).
+    """
+    if name in overrides:
+        return True, overrides[name]
+    return False, _lookup(env, name)
+
+
+def _str(env: dict, overrides: dict, name: str, default: str) -> str:
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    return str(raw)
+
+
+def _int(env: dict, overrides: dict, name: str, default: int) -> int:
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):  # ``True`` is an ``int``; reject it explicitly
+        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid integer")
+    if isinstance(raw, int):
+        return raw
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid integer")
+
+
+def _float(env: dict, overrides: dict, name: str, default: float) -> float:
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid number")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    try:
+        return float(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid number")
+
+
+def _bool(env: dict, overrides: dict, name: str, default: bool) -> bool:
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return raw
+    lowered = str(raw).strip().lower()
+    if lowered in _TRUE:
+        return True
+    if lowered in _FALSE:
+        return False
+    raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid boolean")
+
+
+def coerce_now(raw, *, name: str = "NOW"):
+    """Normalize a ``BIDWATCH_NOW`` / ``NOW`` value into a clock override.
+
+    ``app.clock`` accepts a callable, a ``datetime``/``date``, or an ISO-8601
+    string; this stores anything but an empty value in the resolved config as
+    one of those shapes, raising :class:`ConfigError` for a malformed string so
+    a typo in ``BIDWATCH_NOW`` fails at load time instead of being ignored.
+    ``None`` / ``""`` mean "no override" and resolve to the wall clock.
+    """
+    if raw is None or callable(raw) or isinstance(raw, (datetime, date)):
+        return raw
+    value = str(raw).strip()
+    if not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            return datetime.combine(date.fromisoformat(value), datetime.min.time())
+        except ValueError:
+            raise ConfigError(
+                f"{ENV_PREFIX}{name}={raw!r} is not an ISO-8601 date/time"
+            ) from None
+
+
+def resolve_env_tier(env: dict) -> str:
+    """The *process* tier from ``BIDWATCH_TIER`` (validated).
+
+    This is the tier the per-tier defaults are derived from: the plan the
+    environment says the workspace runs on. Overriding ``TIER`` alone relabels
+    the workspace without moving those numbers (see :func:`resolve_tier`).
+    """
+    return validate_tier(_str(env, {}, "TIER", DEFAULT_TIER))
+
+
+def resolve_tier(env: dict, overrides: dict | None = None) -> str:
+    """The workspace *label*: an override beats ``BIDWATCH_TIER`` (validated).
+
+    Both spellings are validated, so an unknown tier fails loudly whether it
+    came from the environment or from an override.
+    """
+    raw = (overrides or {}).get("TIER")
+    if raw is None or raw == "":
+        return resolve_env_tier(env)
+    return validate_tier(str(raw))
+
+
+def apply_tier_defaults(config: dict, tier: str, explicit=None) -> dict:
+    """Fill the per-tier keys of *config* from *tier*.
+
+    Keys listed in *explicit* (bare ``BIDWATCH_*`` names the caller set on
+    purpose, in the env or as an override) are left alone — an explicit value
+    always beats the tier default. Returns *config* for chaining.
+    """
+    explicit = set(explicit or ())
+    limits = tier_limits(tier)
+    for key in TIER_DEFAULT_KEYS:
+        if key not in explicit:
+            config[key] = limits[key]
+    return config
+
+
+def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
+    """Build the app config dict from environment variables + overrides.
+
+    ``env`` defaults to ``os.environ``. ``overrides`` is a plain dict keyed by
+    config name without the ``BIDWATCH_`` prefix (e.g. ``{"DB_PATH": tmp}``);
+    overrides win over the environment and are what tests use. Per-tier values
+    are derived from the *environment's* tier (``BIDWATCH_TIER``), so a
+    ``TIER`` override relabels the workspace without moving the tier numbers.
+    """
+    env = os.environ if env is None else env
+    overrides = normalize_overrides(overrides)
+
+    tier = resolve_tier(env, overrides)
+    limits = tier_limits(resolve_env_tier(env))
+    # Keys the caller set explicitly anywhere — never overwritten by tier
+    # defaults further down.
+    explicit = {key for key in overrides} | {
+        key for key in TIER_DEFAULT_KEYS if _env_has(env, key)
+    }
+
+    now_found, now_raw = _pick(env, overrides, "NOW")
+
+    config = {
+        "SECRET_KEY": _str(env, overrides, "SECRET_KEY", "dev-secret"),
+        "PORT": _int(env, overrides, "PORT", 8080),
+        "DB_PATH": _str(env, overrides, "DB_PATH", "/data/bidwatch.db"),
+        "TIER": tier,
+        "LISTING_LIMIT": _int(env, overrides, "LISTING_LIMIT", limits["LISTING_LIMIT"]),
+        "SWEEP_INTERVAL_SECONDS": _int(
+            env,
+            overrides,
+            "SWEEP_INTERVAL_SECONDS",
+            limits["SWEEP_INTERVAL_SECONDS"],
+        ),
+        "ALERT_QUOTA_MONTHLY": _int(
+            env,
+            overrides,
+            "ALERT_QUOTA_MONTHLY",
+            limits["ALERT_QUOTA_MONTHLY"],
+        ),
+        "ALERT_UNIT_PRICE": _float(env, overrides, "ALERT_UNIT_PRICE", 0.005),
+        "FETCH_MODE": _str(env, overrides, "FETCH_MODE", "seeded").lower(),
+        "FETCH_SEED": _int(env, overrides, "FETCH_SEED", 42),
+        # Injectable-clock seam: None => wall clock. ``BIDWATCH_NOW`` is the
+        # env half; a ``{"NOW": ...}`` override beats it (normalize_overrides
+        # already coerced the override; the env value is coerced here).
+        "NOW": coerce_now(now_raw),
+        "ALERT_WEBHOOK_URL": _str(env, overrides, "ALERT_WEBHOOK_URL", ""),
+        "LOG_LEVEL": _str(env, overrides, "LOG_LEVEL", "info").lower(),
+        "SWEEP_AUTOSTART": _bool(env, overrides, "SWEEP_AUTOSTART", False),
+        "ENDING_SOON_WINDOW_HOURS": _int(
+            env, overrides, "ENDING_SOON_WINDOW_HOURS", 24
+        ),
+        "OVER_QUOTA": _str(env, overrides, "OVER_QUOTA", "meter").lower(),
+        "VALUE_HISTORY_DAYS": _int(env, overrides, "VALUE_HISTORY_DAYS", 30),
+        "TEMPLATE_DIR": _str(
+            env, overrides, "TEMPLATE_DIR", str(Path(__file__).parent / "templates")
+        ),
+        "STATIC_DIR": _str(
+            env, overrides, "STATIC_DIR", str(Path(__file__).parent / "static")
+        ),
+    }
+
+    # Per-tier values already came from *limits* (the environment tier) above;
+    # this guard keeps the invariant true even if a caller hands us a prebuilt
+    # mapping later. It re-derives from the *environment* tier so a ``TIER``
+    # override cannot move the per-tier numbers.
+    apply_tier_defaults(config, resolve_env_tier(env), explicit)
+    # Overrides win over the environment for every remaining key (including the
+    # documented extensions that have no env reader above).
+    for key, value in overrides.items():
+        config[key] = value
+    config["TIER"] = tier
+    return config

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Bidwatch{% endblock %}</title>
+  <meta name="description" content="Bidwatch — auction watchlists, price-drop sweeps, and quota-metered alerts.">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="{{ url_for('bidwatch.dashboard') }}">Bidwatch</a>
+    <nav class="site-nav">
+      <a href="{{ url_for('bidwatch.dashboard') }}"
+         class="{{ 'active' if page == 'dashboard' else '' }}">Dashboard</a>
+      <a href="{{ url_for('bidwatch.listing_list') }}"
+         class="{{ 'active' if page in ('listings', 'listing_detail', 'listing_form') else '' }}">Listings</a>
+      <a href="{{ url_for('bidwatch.events') }}"
+         class="{{ 'active' if page == 'events' else '' }}">Events</a>
+      {% if page in ('sweep_result', 'alert_result') %}
+        <a href="#" class="active">{{ 'Sweep result' if page == 'sweep_result' else 'Alert result' }}</a>
+      {% endif %}
+    </nav>
+    <div class="header-actions">
+      <form method="post" action="{{ url_for('bidwatch.sweep_now') }}" class="inline">
+        <button type="submit" class="btn">Sweep now</button>
+      </form>
+      <form method="post" action="{{ url_for('bidwatch.deliver_alerts') }}" class="inline">
+        <button type="submit" class="btn btn-secondary">Deliver alerts</button>
+      </form>
+    </div>
+  </header>
+
+  <main class="container">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <ul class="flashes">
+          {% for category, message in messages %}
+            <li class="flash flash-{{ category }}">{{ message }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endwith %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <span>Bidwatch</span>
+    {% if workspace is defined and workspace %}
+      <span>workspace “{{ workspace['name'] }}” · tier {{ workspace['tier'] }}</span>
+    {% endif %}
+    <span>SQLite-backed · no live network required</span>
+  </footer>
+</body>
+</html>

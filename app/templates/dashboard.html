@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Bidwatch{% endblock %}
+
+{% block content %}
+<h1>Workspace “{{ workspace['name'] }}”</h1>
+<p class="subtitle">
+  tier <strong>{{ tier }}</strong> ·
+  sweep cadence {{ sweep_interval }}s ·
+  meter {{ period }}
+</p>
+
+<section class="cards">
+  <div class="card">
+    <h2>Watchlist value</h2>
+    <p class="big">{{ watchlist_value_dollars }}</p>
+    <p class="muted">
+      {{ listing_count }} of {{ listing_limit }} listings tracked ·
+      {{ watchlist_value_dollars }} across active listings
+    </p>
+    <p class="muted">
+      <a href="{{ url_for('bidwatch.listing_list') }}">Manage listings →</a>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Alert quota ({{ period }})</h2>
+    <p class="big">{{ quota_used }} / {{ alert_quota }}</p>
+    <div class="meter" role="progressbar"
+         aria-valuenow="{{ quota_used }}" aria-valuemin="0" aria-valuemax="{{ alert_quota }}">
+      {% set pct = (quota_used / alert_quota * 100) if alert_quota else 0 %}
+      <span class="meter-fill" style="width: {{ 100 if pct > 100 else pct }}%;"></span>
+    </div>
+    <p class="muted">
+      {{ quota_remaining }} remaining ·
+      paid overage {{ metered_count }} alert(s)
+      (${{ "%.2f"|format(usage_charge_cents / 100) }} at
+      ${{ "%.3f"|format(unit_price) }}/alert)
+    </p>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>Watchlist value history</h2>
+  {% if value_history %}
+    {% set totals = value_history | map('last') | list %}
+    {% set max_total = totals | max %}
+    {% set min_total = totals | min %}
+    <table class="history">
+      <thead>
+        <tr><th scope="col">Day (UTC)</th><th scope="col">Watchlist value</th><th scope="col">Trend</th></tr>
+      </thead>
+      <tbody>
+        {% for day, total in value_history %}
+          <tr>
+            <td>{{ day }}</td>
+            <td>${{ "%.2f"|format(total / 100) }}</td>
+            <td>
+              {% set width = (total / max_total * 100) if max_total else 0 %}
+              <span class="bar" style="width: {{ 2 if width < 2 else width }}%;"></span>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted">
+      {{ value_history | length }} daily point(s); range
+      ${{ "%.2f"|format(min_total / 100) }} – ${{ "%.2f"|format(max_total / 100) }}.
+    </p>
+  {% else %}
+    <p class="empty">No snapshots yet — run a sweep to start recording value history.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Recent events</h2>
+  {% if recent_events %}
+    <ul class="event-list">
+      {% for event in recent_events %}
+        <li class="event event-{{ event['kind'] }}">
+          <span class="event-kind">{{ event['kind'] }}</span>
+          <span class="event-message">
+            <a href="{{ url_for('bidwatch.listing_detail', listing_id=event['listing_id']) }}">{{ event['message'] }}</a>
+          </span>
+          <time datetime="{{ event['created_at'] }}">{{ event['created_at'] }}</time>
+        </li>
+      {% endfor %}
+    </ul>
+    <p><a href="{{ url_for('bidwatch.events') }}">All events →</a></p>
+  {% else %}
+    <p class="empty">No events yet. A sweep raises price-drop, ending-soon, and status-change events.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Actions</h2>
+  <div class="actions">
+    <form method="post" action="{{ url_for('bidwatch.sweep_now') }}" class="inline">
+      <button type="submit" class="btn">Sweep now</button>
+    </form>
+    <form method="post" action="{{ url_for('bidwatch.deliver_alerts') }}" class="inline">
+      <button type="submit" class="btn btn-secondary">Deliver pending alerts</button>
+    </form>
+    <a class="btn btn-link" href="{{ url_for('bidwatch.listing_new') }}">Add listing</a>
+  </div>
+</section>
+{% endblock %}
