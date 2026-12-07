@@ -6,9 +6,16 @@ Delivery pipeline (per sweep pass, called by the worker):
    (watermark), oldest first.
 2. For each event, deliver an alert to the configured channels:
    - **webhook** — ``BIDWATCH_ALERT_WEBHOOK_URL`` via the pluggable transport
-     (``RecordingTransport`` in tests, ``httpx`` in production);
+     (``RecordingTransport`` in tests, ``httpx`` in production). The POST body
+     carries *only* the watch-alert fields ``watch_id``, ``title``,
+     ``current_price``, ``threshold`` and ``timestamp`` (prices are numbers,
+     the timestamp is ISO-8601 UTC); the outbox/event fields stay local to the
+     outbox instead of being merged into the POST. It uses
+     ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` seconds and is retried **once** on a 5xx
+     response; an unset URL or a failing webhook is logged and skipped;
    - **local outbox** — every delivered alert is appended to the ``outbox``
-     table (the local outbox is the always-on channel).
+     table (the local outbox is the always-on channel) and keeps the original
+     event payload.
 3. Meter against the monthly quota (``BIDWATCH_ALERT_QUOTA_MONTHLY`` per
    workspace per month): alerts within quota are free; alerts beyond quota are
    *metered* at ``BIDWATCH_ALERT_UNIT_PRICE`` ($0.005 modeled charge each) and
@@ -24,10 +31,22 @@ alert per event (channels don't multiply the count).
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 
 from app.db import current_period
 from app.models import delivered_alerts_in_period
+
+logger = logging.getLogger(__name__)
+
+#: Webhook POST timeout used when the config does not name one (seconds). The
+#: resolved config always carries ``ALERT_WEBHOOK_TIMEOUT`` (default ``5``); this
+#: is the fallback for direct ``make_transport`` callers.
+DEFAULT_WEBHOOK_TIMEOUT = 5.0
+
+#: Two attempts = the initial POST plus one retry. The retry only fires on a
+#: 5xx response (a transient server error); 4xx/success return immediately.
+MAX_WEBHOOK_ATTEMPTS = 2
 
 
 # ---------------------------------------------------------------- transports
@@ -47,41 +66,94 @@ class RecordingTransport:
 
 
 class HttpxTransport:
-    """Production transport: real webhook POST via httpx."""
+    """Production transport: real webhook POST via httpx.
+
+    ``post`` returns the HTTP status code (an ``int``) so the deliverer can tell
+    a retryable 5xx from a terminal 4xx. Test doubles may keep returning a plain
+    ``bool``; :func:`webhook_outcome` normalizes both.
+    """
 
     name = "httpx"
 
-    def __init__(self, client=None, timeout: float = 10.0):
+    def __init__(self, client=None, timeout: float = DEFAULT_WEBHOOK_TIMEOUT):
         self.timeout = timeout
         self._client = client
 
-    def post(self, url: str, payload: dict) -> bool:
+    def post(self, url: str, payload: dict):
         client = self._client
         if client is None:
             import httpx
 
             client = self._client = httpx.Client(timeout=self.timeout)
         resp = client.post(url, json=payload, timeout=self.timeout)
-        return resp.status_code < 400
+        return resp.status_code
 
 
-def make_transport(url: str):
+def make_transport(url: str, *, timeout: float = DEFAULT_WEBHOOK_TIMEOUT):
     """Pick a transport for *url*: recording when the URL is empty (no webhook
-    configured — outbox-only), httpx otherwise."""
-    return RecordingTransport() if not url else HttpxTransport()
+    configured — outbox-only), httpx otherwise.
+
+    *timeout* is the webhook POST timeout in seconds and is applied to the
+    production ``HttpxTransport`` (the recording transport ignores it).
+    """
+    return RecordingTransport() if not url else HttpxTransport(timeout=timeout)
+
+
+def webhook_outcome(result) -> tuple[bool, bool]:
+    """Normalize a transport result into ``(ok, retryable)``.
+
+    ``HttpxTransport`` reports an HTTP status code (``int``): ``< 400`` is a
+    success, ``5xx`` is a retryable server error, anything else is a terminal
+    failure. A boolean transport double reports ``True``/``False`` directly
+    (never retryable). Unknown values are treated as a plain failure.
+    """
+    if isinstance(result, bool):
+        return result, False
+    if isinstance(result, int):
+        return result < 400, 500 <= result < 600
+    if hasattr(result, "status_code"):  # pragma: no cover - duck-typed responses
+        code = int(result.status_code)
+        return code < 400, 500 <= code < 600
+    return bool(result), False
+
+
+def webhook_error(result) -> str:
+    """A human-readable error for a failed :func:`webhook_outcome` result.
+
+    A plain ``bool`` (a test double replying ``False``) is reported as a generic
+    failure; ``bool`` is an ``int`` subclass, so it must be checked *before* the
+    int branch or a ``False`` would render as "HTTP False".
+    """
+    if isinstance(result, bool):
+        return "webhook transport returned failure"
+    if isinstance(result, int):
+        return f"webhook transport returned HTTP {result}"
+    return "webhook transport returned failure"
 
 
 # ---------------------------------------------------------------- deliverer
 
 
 class AlertDeliverer:
-    """Deliver events → alerts with webhook + outbox + monthly quota metering."""
+    """Deliver events → alerts with webhook + outbox + monthly quota metering.
+
+    Channels are best-effort and independent:
+
+    - the **webhook** sink (``BIDWATCH_ALERT_WEBHOOK_URL``) is optional: when the
+      URL is unset nothing is posted, and when a POST fails the error is logged
+      and recorded on the outbox row but never drops the alert;
+    - the **local outbox** is the always-on channel: every delivered alert is
+      appended to the ``outbox`` table with the event payload.
+    """
 
     def __init__(self, conn, config: dict, *, transport=None, now: datetime | None = None):
         self.conn = conn
         self.config = config
+        self.webhook_timeout = _coerce_timeout(
+            config.get("ALERT_WEBHOOK_TIMEOUT", DEFAULT_WEBHOOK_TIMEOUT)
+        )
         self.transport = transport if transport is not None else make_transport(
-            config.get("ALERT_WEBHOOK_URL", "")
+            config.get("ALERT_WEBHOOK_URL", ""), timeout=self.webhook_timeout
         )
         self._now = now
         self.over_quota_mode = str(
@@ -126,6 +198,42 @@ class AlertDeliverer:
         params: list = [workspace_id] + ([watermark] if watermark else [])
         sql += " ORDER BY created_at ASC, id ASC"
         return self.conn.execute(sql, params).fetchall()
+
+    # -- webhook ------------------------------------------------------
+
+    def _post_webhook(self, url: str, payload: dict) -> str | None:
+        """POST *payload* to *url*; return an error string, or ``None`` on success.
+
+        Best effort: a dead host (exception) is caught, logged and reported so
+        the caller can still record the alert in the outbox. A **5xx** response
+        is retried **once** (the initial attempt plus a single retry); any other
+        failure (4xx, boolean-false double) is terminal. Nothing here ever
+        raises out of the delivery loop.
+        """
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                result = self.transport.post(url, payload)
+            except Exception as exc:  # a dead host is terminal, not retried
+                message = f"webhook transport error: {exc}"
+                logger.warning("alert webhook delivery failed (%s): %s", url, message)
+                return message
+
+            ok, retryable = webhook_outcome(result)
+            if ok:
+                return None
+            if retryable and attempt < MAX_WEBHOOK_ATTEMPTS:
+                logger.warning(
+                    "alert webhook returned %s; retrying (%d/%d)",
+                    result,
+                    attempt + 1,
+                    MAX_WEBHOOK_ATTEMPTS,
+                )
+                continue
+            message = webhook_error(result)
+            logger.warning("alert webhook delivery failed (%s): %s", url, message)
+            return message
 
     # -- main ---------------------------------------------------------
 
@@ -208,12 +316,21 @@ class AlertDeliverer:
             webhook_url = self.config.get("ALERT_WEBHOOK_URL", "")
             error = None
             if webhook_url:
-                try:
-                    ok = self.transport.post(webhook_url, payload)
-                    if not ok:
-                        error = "webhook transport returned failure"
-                except Exception as exc:  # pragma: no cover
-                    error = f"webhook transport error: {exc}"
+                webhook_payload = _webhook_payload(
+                    event=event,
+                    listing=listing_of.get(event["listing_id"]),
+                    timestamp=now_iso,
+                    event_id=event["id"],
+                    kind=event["kind"],
+                    message=event["message"],
+                    listing_id=event["listing_id"],
+                    listing_title=payload["listing_title"],
+                    workspace_id=workspace_id,
+                    period=period,
+                    metered=metered,
+                    created_at=now_iso,
+                )
+                error = self._post_webhook(webhook_url, webhook_payload)
 
             # Local outbox channel — every delivered alert lands here.
             _insert_outbox(
@@ -230,6 +347,70 @@ class AlertDeliverer:
 
         self.conn.commit()
         return summary
+
+
+def _coerce_timeout(value) -> float:
+    """Resolve the webhook POST timeout in seconds (default :data:`DEFAULT_WEBHOOK_TIMEOUT`).
+
+    ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` arrives as a number (``load_config`` uses
+    ``_float``); an empty/``None`` value means "unset" and falls back to the
+    default, mirroring how an empty URL disables the webhook. A value that does
+    not parse is also treated as unset rather than crashing delivery.
+    """
+    if value is None or value == "":
+        return DEFAULT_WEBHOOK_TIMEOUT
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "invalid ALERT_WEBHOOK_TIMEOUT %r; using %s seconds",
+            value,
+            DEFAULT_WEBHOOK_TIMEOUT,
+        )
+        return DEFAULT_WEBHOOK_TIMEOUT
+
+
+def _cents_to_dollars(cents) -> str | None:
+    """Format *cents* as ``$1,234.56`` (or ``None`` when the amount is unknown)."""
+    if cents is None:
+        return None
+    return f"${int(cents) / 100:,.2f}"
+
+
+def _webhook_payload(event, listing: dict | None, timestamp: str, **fields) -> dict:
+    """The watch-alert JSON body POSTed to the webhook.
+
+    Required keys — ``watch_id``, ``title``, ``current_price``, ``threshold``,
+    ``timestamp`` — describe one watch hitting its alert condition:
+
+    - ``watch_id``     — the watched listing's id (the watch this alert is for);
+    - ``title``        — the listing title;
+    - ``current_price``— the price that tripped the alert (``new_cents`` when the
+      event carries one, else the listing's latest price), in dollars;
+    - ``threshold``    — the pre-drop price the alert is measured against
+      (``prev_cents``), in dollars, when the event records one;
+    - ``timestamp``    — the alert timestamp (the deliverer's clock, ISO-8601).
+
+    ``fields`` carries the outbox/event fields (``event_id``, ``kind``,
+    ``message``, ``listing_id``, ``listing_title``, ``workspace_id``,
+    ``period``, ``metered``, ``created_at``) so the POSTed body and the stored
+    outbox payload describe the same alert; the watch-alert keys win on clash.
+    """
+    listing = listing or {}
+    current_cents = event["new_cents"] if event["new_cents"] is not None else listing.get(
+        "price_cents"
+    )
+    body = dict(fields)
+    body.update(
+        {
+            "watch_id": event["listing_id"],
+            "title": listing.get("title", "") or "",
+            "current_price": _cents_to_dollars(current_cents),
+            "threshold": _cents_to_dollars(event["prev_cents"]),
+            "timestamp": timestamp,
+        }
+    )
+    return body
 
 
 def _cents_from_price(unit_price: float) -> int:

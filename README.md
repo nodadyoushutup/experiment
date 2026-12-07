@@ -75,6 +75,24 @@ that condition.
   that in mind when wiring the compose file — but do not rely on it to
   "run" anything yourself.
 
+## Configuration
+
+All runtime configuration is environment variables (`BIDWATCH_*`); the full
+table with defaults is [DESIGN.md §6](DESIGN.md) and the commented, committed
+reference is [`.env.example`](.env.example) (the live stack reads `.env`). The
+two alert-delivery knobs added for webhook support:
+
+| Variable | Default | Behavior |
+|---|---|---|
+| `BIDWATCH_ALERT_WEBHOOK_URL` | (empty) | When set, delivered alerts are POSTed to this URL as JSON. When unset, webhook delivery is **disabled** — no HTTP request is made and the existing console/file (local outbox) delivery path is used unchanged. |
+| `BIDWATCH_ALERT_WEBHOOK_TIMEOUT` | `5` | Webhook POST timeout in seconds. An empty/unset or unparseable value falls back to `5`. |
+
+When the webhook URL is set, each alert POSTs JSON with the keys `watch_id`,
+`title`, `current_price`, `threshold`, and `timestamp` (ISO-8601 UTC;
+`current_price`/`threshold` are numbers). The POST is retried **once** on a 5xx
+response; non-5xx responses and network failures are logged and swallowed so
+delivery never raises, and the alert still lands in the local outbox.
+
 ## Deliverables
 
 The project is complete when the repo contains:

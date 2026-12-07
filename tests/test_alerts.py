@@ -9,8 +9,13 @@ Covers the delivery pipeline in ``app.alerts``:
 - **outbox rows** — every delivered alert lands in the local outbox with its
   JSON payload, status and error;
 - the **stubbed webhook transport** (``RecordingTransport``) plus recorded
-  failures, and the fact that the production ``HttpxTransport`` is only
-  *selected* (never constructed/called) when no webhook URL is configured;
+  failures and the **watch-alert payload** it posts — the required keys
+  ``watch_id``, ``title``, ``current_price``, ``threshold`` and ``timestamp``;
+- the **int-status normalization** (``webhook_outcome``): one retry on a 5xx
+  response, no retry on a 4xx or on a raising transport, and the configured
+  ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` seconds (5s by default). No URL configured
+  means nothing is posted and the production ``HttpxTransport`` is only
+  *selected* (never constructed/called);
 - the **per-period quota boundary** in both over-quota modes — ``meter``
   (deliver anyway, count the overage, accumulate ``usage.charge_cents``) and
   ``suppress`` (record, do not deliver, do not charge) — including the
@@ -29,11 +34,17 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.alerts import (
+    DEFAULT_WEBHOOK_TIMEOUT,
+    MAX_WEBHOOK_ATTEMPTS,
     AlertDeliverer,
     HttpxTransport,
     RecordingTransport,
     _cents_from_price,
+    _coerce_timeout,
+    _webhook_payload,
     make_transport,
+    webhook_error,
+    webhook_outcome,
 )
 from app.alerts import deliver_pending as deliver_pending_module
 from app.models import delivered_alerts_in_period, insert_event, usage_row
@@ -120,7 +131,7 @@ def alert_rows(conn) -> list[dict]:
 
 
 class FailingTransport:
-    """Records the payload, then reports a non-2xx webhook response."""
+    """Records the payload, then reports a non-2xx webhook response (bool)."""
 
     name = "failing"
 
@@ -133,12 +144,38 @@ class FailingTransport:
 
 
 class ExplodingTransport:
-    """Raises from ``post`` to mimic a dead webhook host."""
+    """Raises from ``post`` to mimic a dead webhook host (attempts recorded)."""
 
     name = "exploding"
 
+    def __init__(self) -> None:
+        self.attempts: list[dict] = []
+
     def post(self, url: str, payload: dict) -> bool:
+        self.attempts.append({"url": url, "payload": payload})
         raise RuntimeError("connection refused")
+
+
+class StatusTransport:
+    """Reports **HTTP status codes** like the production ``HttpxTransport``.
+
+    Records every attempt and answers with *statuses* in order; the last status
+    repeats once the script is exhausted, so a retried POST still gets an answer.
+    """
+
+    name = "status"
+
+    def __init__(self, *statuses: int) -> None:
+        self.statuses = list(statuses) or [200]
+        self.attempts: list[dict] = []
+
+    def post(self, url: str, payload: dict):
+        self.attempts.append({"url": url, "payload": payload})
+        return self.statuses[min(len(self.attempts) - 1, len(self.statuses) - 1)]
+
+    @property
+    def payloads(self) -> list[dict]:
+        return [a["payload"] for a in self.attempts]
 
 
 # ------------------------------------------------------------------ watermark
@@ -347,6 +384,79 @@ def test_make_transport_selects_production_httpx_only_for_a_url():
     # Selecting the httpx transport builds no client and sends nothing; the
     # suite never calls it because the recording transport is injected.
     assert isinstance(make_transport(WEBHOOK_URL), HttpxTransport)
+
+
+def test_status_transport_5xx_then_ok_retries_exactly_once_and_succeeds(
+    conn, resolved_config, workspace_id, listings, now, now_iso, fetch_rows
+):
+    """A 5xx is transient: one retry, and the retried success is recorded clean.
+
+    ``StatusTransport`` answers with real HTTP status codes like the production
+    ``HttpxTransport``, so ``webhook_outcome`` takes the ``int`` branch (a 503 is
+    retryable, a 200 is a success). The initial POST is retried **exactly once**
+    (``MAX_WEBHOOK_ATTEMPTS``) and the second attempt's 200 ends the loop, so the
+    outbox row is ``sent`` with no error.
+    """
+    transport = StatusTransport(503, 200)
+    deliverer = make_deliverer(conn, resolved_config, now, url=WEBHOOK_URL, transport=transport)
+    event_id = add_event(conn, workspace_id, listings[0]["id"], offset=0, kind="price_drop")
+
+    assert deliverer.deliver_pending() == summary(events=1, delivered=1)
+
+    # Exactly two attempts: the failing 503 plus one (and only one) retry.
+    assert len(transport.attempts) == MAX_WEBHOOK_ATTEMPTS == 2
+    assert [a["url"] for a in transport.attempts] == [WEBHOOK_URL, WEBHOOK_URL]
+    # The retry re-sends the very same watch-alert body.
+    assert transport.payloads[0] == transport.payloads[1]
+    posted = transport.payloads[0]
+    assert posted["watch_id"] == listings[0]["id"]
+    assert posted["title"] == listings[0]["title"]
+    assert posted["current_price"] == "$380.00"  # the price that tripped the alert
+    assert posted["threshold"] == "$450.00"  # the pre-drop price
+    assert posted["timestamp"] == now_iso
+    assert posted["event_id"] == event_id
+
+    # The alert shipped: the retried 200 leaves the outbox row clean.
+    assert alert_rows(conn)[0]["delivered"] == 1
+    row = fetch_rows("outbox")[0]
+    assert row["event_id"] == event_id
+    assert row["status"] == "sent"
+    assert row["error"] is None
+    assert json.loads(row["payload"])["event_id"] == event_id
+
+
+def test_unset_webhook_url_posts_nothing_but_still_writes_the_outbox(
+    conn, resolved_config, workspace_id, listings, now, fetch_rows
+):
+    """No URL configured → the webhook channel is a no-op, the outbox is not.
+
+    ``make_transport("")`` selects ``RecordingTransport``, so with an empty
+    ``ALERT_WEBHOOK_URL`` the deliverer never constructs the production transport
+    and never posts: the recording transport stays silent. The local outbox
+    remains the always-on channel and still stores the delivered alert.
+    """
+    assert isinstance(make_transport(""), RecordingTransport)
+
+    deliverer = make_deliverer(conn, resolved_config, now, url="")
+    assert isinstance(deliverer.transport, RecordingTransport)
+    assert not isinstance(deliverer.transport, HttpxTransport)
+    transport = deliverer.transport
+
+    event_id = add_event(conn, workspace_id, listings[0]["id"], offset=0, kind="price_drop")
+
+    assert deliverer.deliver_pending() == summary(events=1, delivered=1)
+
+    # Nothing was posted anywhere (the URL is unset).
+    assert transport.sent == []
+
+    # The alert and its outbox row are unaffected by the skipped webhook.
+    alert = alert_rows(conn)[0]
+    assert alert["delivered"] == 1
+    row = fetch_rows("outbox")[0]
+    assert row["event_id"] == event_id
+    assert row["status"] == "sent"
+    assert row["error"] is None
+    assert json.loads(row["payload"])["event_id"] == event_id
 
 
 @pytest.mark.parametrize(
