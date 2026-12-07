@@ -10,6 +10,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
 - ``PATCH  /api/watches/<watch_id>``       — update target_price/active/currency (200 / 400 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
+- ``GET    /api/watches/<watch_id>/alerts`` — price-drop alerts for one watch
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
 
@@ -439,6 +440,21 @@ def delete_watch(watch_id: int):
         return jsonify({"error": f"watch {watch_id} not found"}), 404
     conn.commit()
     return "", 204
+
+
+@bp.route("/<int:watch_id>/alerts", methods=["GET"])
+@bp.route("/<int:watch_id>/alerts/", methods=["GET"])
+def list_watch_alerts(watch_id: int):
+    """Price-drop alerts for one watch (newest first), or 404 if missing."""
+    conn = current_app.db_conn
+    if models.get_watch(conn, watch_id) is None:
+        return jsonify({"error": f"watch {watch_id} not found"}), 404
+    rows = conn.execute(
+        "SELECT * FROM watch_alert WHERE watch_id = ? "
+        "ORDER BY created_at DESC, id DESC",
+        (watch_id,),
+    ).fetchall()
+    return jsonify([_alert_json(row) for row in rows])
 
 
 @bp.route("/<int:watch_id>/check", methods=["POST"])
