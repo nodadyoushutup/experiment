@@ -18,6 +18,8 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``PATCH  /api/alerts/<alert_id>``         — restore a dismissed alert with
   ``{"dismissed": false}`` (200 / 400 / 404)
 - ``POST   /api/alerts/dismiss``            — bulk-dismiss alerts by id (200 / 400)
+- ``POST   /api/alerts/restore``            — bulk restore dismissed alerts from
+  ``{"ids": [...]}`` (200 / 400)
 
 The price comes from the pluggable sweep fetcher (``app.sweep.make_fetcher``,
 ``BIDWATCH_FETCH_MODE`` = ``seeded``/``live``), so tests stay offline while the
@@ -862,6 +864,66 @@ def dismiss_alerts():
 def dismiss_alerts_slash():
     """Trailing-slash alias for ``POST /api/alerts/dismiss``."""
     return dismiss_alerts()
+
+
+def _parse_alert_ids(body):
+    """Validate a bulk-alert body; return ``(ids, errors)``.
+
+    Requires a JSON object with an ``ids`` list of unique-able integers;
+    order is preserved, duplicates collapse.
+    """
+    if not isinstance(body, dict):
+        return [], ["JSON object body required"]
+    if "ids" not in body:
+        return [], ["ids is required"]
+    raw = body.get("ids")
+    if not isinstance(raw, list):
+        return [], ["ids must be a non-empty list of integers"]
+    if not raw:
+        return [], ["ids must be a non-empty list of integers"]
+    ids: list[int] = []
+    errors: list[str] = []
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, int):
+            errors.append("ids must contain only integers")
+            continue
+        if value not in ids:
+            ids.append(value)
+    return ids, errors
+
+
+@alerts_bp.post("/restore")
+@alerts_bp.post("/restore/")
+def restore_alerts():
+    """Restore several dismissed price-drop alerts at once.
+
+    The JSON body must hold a non-empty ``ids`` list of integers; a missing /
+    non-JSON body, an absent or empty list, or any non-integer entry is ``400``
+    with an ``errors`` list. Ids are deduped preserving first-seen order; each
+    unique id has its ``dismissed_at`` cleared and the response reports how
+    many rows changed (``restored``), the deduped ``ids``, and the ids that
+    matched nothing or were already active (``missing``).
+    """
+    body = request.get_json(silent=True)
+    ids, errors = _parse_alert_ids(body)
+    if errors:
+        return jsonify({"errors": errors}), 400
+
+    conn = current_app.db_conn
+    restored = 0
+    missing: list[int] = []
+    for alert_id in ids:
+        cursor = conn.execute(
+            "UPDATE watch_alert SET dismissed_at = NULL "
+            "WHERE id = ? AND dismissed_at IS NOT NULL",
+            (alert_id,),
+        )
+        if cursor.rowcount:
+            restored += int(cursor.rowcount)
+        else:
+            missing.append(alert_id)
+    conn.commit()
+    return jsonify({"restored": restored, "ids": ids, "missing": missing}), 200
 
 
 @alerts_bp.get("/<int:alert_id>")

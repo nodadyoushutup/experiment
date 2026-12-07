@@ -120,4 +120,3 @@ def test_dismissed_alert_hidden_by_default_shown_with_include_dismissed(client, 
     ).get_json()["alerts"]
     match = [a for a in included if a["id"] == aid]
     assert match and match[0]["dismissed_at"] and match[0]["dismissed"] is True
-
