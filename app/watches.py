@@ -17,6 +17,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``GET    /api/alerts/<alert_id>``         — one persisted alert (200 / 404)
 - ``PATCH  /api/alerts/<alert_id>``         — restore a dismissed alert with
   ``{"dismissed": false}`` (200 / 400 / 404)
+- ``POST   /api/alerts/dismiss``            — bulk-dismiss alerts by id (200 / 400)
 
 The price comes from the pluggable sweep fetcher (``app.sweep.make_fetcher``,
 ``BIDWATCH_FETCH_MODE`` = ``seeded``/``live``), so tests stay offline while the
@@ -785,6 +786,62 @@ def restore_alert(alert_id: int):
     payload = _alert_json(updated)
     payload["type"] = "price_drop"
     return jsonify(payload), 200
+
+
+@alerts_bp.post("/dismiss")
+def dismiss_alerts():
+    """Bulk-dismiss price-drop alerts (soft-delete via ``dismissed_at``).
+
+    The JSON body is either a list of integer alert ids or a dict carrying the
+    list under ``ids``. Every id must be a real integer (``bool`` is rejected);
+    an empty selection, a non-object/list body, or a non-integer id is ``400``
+    with an ``errors`` list. Missing ids are reported rather than fatal and the
+    call is idempotent: only rows whose ``dismissed_at`` is still ``NULL`` are
+    updated, so re-posting already-dismissed ids dismisses nothing.
+    """
+    body = request.get_json(silent=True)
+    if isinstance(body, dict):
+        raw_ids = body.get("ids")
+    elif isinstance(body, list):
+        raw_ids = body
+    else:
+        return jsonify({"errors": ["JSON body must be a list of ids or an object with ids"]}), 400
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify({"errors": ["ids is required and must be a non-empty list"]}), 400
+    ids: list[int] = []
+    for value in raw_ids:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return jsonify({"errors": ["ids must be integers"]}), 400
+        if value not in ids:
+            ids.append(value)
+
+    conn = current_app.db_conn
+    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    dismissed: list[int] = []
+    missing: list[int] = []
+    for alert_id in ids:
+        row = conn.execute(
+            "SELECT * FROM watch_alert WHERE id = ? AND dismissed_at IS NULL",
+            (alert_id,),
+        ).fetchone()
+        if row is None:
+            missing.append(alert_id)
+            continue
+        conn.execute(
+            "UPDATE watch_alert SET dismissed_at = ? WHERE id = ?",
+            (stamp, alert_id),
+        )
+        dismissed.append(alert_id)
+    conn.commit()
+    return jsonify(
+        {"dismissed": len(dismissed), "ids": dismissed, "missing": missing}
+    ), 200
+
+
+@alerts_bp.post("/dismiss/")
+def dismiss_alerts_slash():
+    """Trailing-slash alias for ``POST /api/alerts/dismiss``."""
+    return dismiss_alerts()
 
 
 @alerts_bp.get("/<int:alert_id>")
