@@ -77,6 +77,10 @@ def test_documented_variable_names_are_read(monkeypatch):
     monkeypatch.setenv("BIDWATCH_DB_PATH", "/tmp/custom.db")
     monkeypatch.setenv("BIDWATCH_ALERT_UNIT_PRICE", "0.25")
     monkeypatch.setenv("BIDWATCH_FETCH_MODE", "live")
+    # live mode now validates at load_config (app-factory) time and rejects a
+    # missing marketplace URL/key, so provide both for this name-reading test.
+    monkeypatch.setenv("BIDWATCH_MARKETPLACE_API_URL", "https://market.test")
+    monkeypatch.setenv("BIDWATCH_MARKETPLACE_API_KEY", "k3y")
     monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_URL", "https://hooks.test/x")
     monkeypatch.setenv("BIDWATCH_LOG_LEVEL", "debug")
 
