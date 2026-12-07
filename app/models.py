@@ -8,6 +8,8 @@ value history). Timestamps are stored as UTC ISO-8601 strings.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from app.db import current_period, utc_now_iso
@@ -453,3 +455,132 @@ def insert_watch_alert(
     return conn.execute(
         "SELECT * FROM watch_alert WHERE id = ?", (cur.lastrowid,)
     ).fetchone()
+
+
+# ---------------------------------------------------------------- tracked watches
+
+
+@dataclass(frozen=True)
+class Watch:
+    """A tracked price watch (row of the ``watches`` table).
+
+    ``active`` is stored as the raw-SQLite INTEGER 0/1 and exposes the ``bool``
+    here; timestamps stay UTC ISO-8601 strings like every other table.
+    """
+
+    id: int
+    item_name: str
+    target_price_cents: int
+    current_price_cents: int
+    active: bool
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row) -> "Watch":
+        return cls(
+            id=row["id"],
+            item_name=row["item_name"],
+            target_price_cents=row["target_price_cents"],
+            current_price_cents=row["current_price_cents"],
+            active=bool(row["active"]),
+            created_at=row["created_at"],
+        )
+
+    @property
+    def triggered(self) -> bool:
+        return evaluate_watch(self)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "item_name": self.item_name,
+            "target_price_cents": self.target_price_cents,
+            "current_price_cents": self.current_price_cents,
+            "active": self.active,
+            "created_at": self.created_at,
+            "triggered": self.triggered,
+        }
+
+
+def _watch_field(watch, name: str):
+    """Read *name* off a :class:`Watch` (attribute) or a row (mapping key)."""
+    if isinstance(watch, Mapping):
+        return watch[name]
+    if hasattr(watch, name):
+        return getattr(watch, name)
+    return watch[name]
+
+
+def evaluate_watch(watch) -> bool:
+    """Pure trigger predicate for a watch: fire only while active and reached.
+
+    ``watch`` is any object exposing ``active`` / ``current_price_cents`` /
+    ``target_price_cents`` (a :class:`Watch`, a dict, or a ``sqlite3.Row``).
+    Returns ``True`` only when the watch is active and the current price has
+    fallen to (or below) the target — an equal price triggers.
+    """
+    if not _watch_field(watch, "active"):
+        return False
+    return int(_watch_field(watch, "current_price_cents")) <= int(
+        _watch_field(watch, "target_price_cents")
+    )
+
+
+def insert_watch(
+    conn: sqlite3.Connection,
+    *,
+    item_name: str,
+    target_price_cents: int,
+    current_price_cents: int | None = None,
+    active: bool = True,
+    created_at: str | None = None,
+) -> int:
+    """Insert a tracked watch; ``current_price_cents`` defaults to the target.
+
+    Distinct from :func:`create_watch`, which stores the URL/target ``watch``
+    row used by the fetch-and-alert job; this helper writes the ``watches``
+    table the :class:`Watch` dataclass reads back.
+    """
+    if current_price_cents is None:
+        current_price_cents = target_price_cents
+    cur = conn.execute(
+        "INSERT INTO watches (item_name, target_price_cents, current_price_cents,"
+        " active, created_at) VALUES (?, ?, ?, ?, ?)",
+        (
+            item_name,
+            target_price_cents,
+            current_price_cents,
+            1 if active else 0,
+            created_at or utc_now_iso(),
+        ),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def list_watches(conn: sqlite3.Connection) -> list[Watch]:
+    rows = conn.execute("SELECT * FROM watches ORDER BY id ASC").fetchall()
+    return [Watch.from_row(row) for row in rows]
+
+
+def get_tracked_watch(conn: sqlite3.Connection, watch_id: int) -> Watch | None:
+    """Fetch a tracked watch by id; ``None`` when absent.
+
+    Named ``get_tracked_watch`` (not ``get_watch``): :func:`get_watch` above
+    already reads back the URL/target ``watch`` row inserted by
+    :func:`create_watch`, so the dataclass view over ``watches`` keeps its own
+    name rather than shadowing it.
+    """
+    row = conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
+    return Watch.from_row(row) if row is not None else None
+
+
+def delete_tracked_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
+    """Hard-delete a tracked watch; ``False`` when no such row existed.
+
+    Kept separate from :func:`delete_watch`, which removes the ``watch`` row
+    (and cascades to ``watch_alert``).
+    """
+    cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+    conn.commit()
+    return cur.rowcount > 0

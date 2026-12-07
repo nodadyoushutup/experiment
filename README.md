@@ -99,7 +99,10 @@ The project is complete when the repo contains:
 
 - The **web application** — idea recorded, implemented, practical.
 - **Unit tests** that pass in the local environment, with the test command
-  documented.
+  documented. Run the suite in the project venv from the repo root with
+  `python -m pytest tests/ -v`; the watch feature tests run on their own as
+  `pytest tests/test_watches.py`. That is code edits plus that test run only —
+  no app or container is started (ground rule 3).
 - A **Dockerfile** producing a working image.
 - A **GitHub Actions workflow** that builds the image and publishes it to
   **GHCR** on pushes to the tracked branch.

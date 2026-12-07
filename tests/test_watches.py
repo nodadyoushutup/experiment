@@ -4,6 +4,11 @@ Everything runs through the Flask test client on the per-test temp database
 built by ``tests/conftest.py`` — no server is started and no marketplace is
 contacted (the check route's fetcher is stubbed where the price matters).
 
+This module also carries the JSON watch API coverage: create / list / delete
+happy paths, the ``400`` validation paths, the ``404`` delete path, and the
+trigger boundary through ``evaluate_watch`` (an equal price fires; a current
+price above the target does not).
+
 Run with::
 
     python -m pytest tests/test_watches.py -v
@@ -12,6 +17,11 @@ Run with::
 from __future__ import annotations
 
 import json
+
+import pytest
+
+from app import create_app
+from app.models import evaluate_watch
 
 
 # ---------------------------------------------------------------- helpers
@@ -261,3 +271,178 @@ def test_check_payload_is_json_serializable(client, monkeypatch):
 
     assert resp.mimetype == "application/json"
     json.dumps(resp.get_json())  # no sqlite3.Row / Decimal leaked through
+
+
+# ---------------------------------------------------------------- JSON watch API
+
+
+@pytest.fixture()
+def watch_app(tmp_path):
+    return create_app(overrides={"DB_PATH": str(tmp_path / "watches.db")})
+
+
+@pytest.fixture()
+def watch_client(watch_app):
+    return watch_app.test_client()
+
+
+def _create_watch(watch_client, name="Vintage Omega Seamaster", target=45000):
+    return watch_client.post(
+        "/api/watches", json={"item_name": name, "target_price_cents": target}
+    )
+
+
+# ---------------------------------------------------------------- create
+
+
+def test_create_watch_returns_201_and_the_created_watch(watch_client):
+    resp = _create_watch(watch_client, name="  Omega Seamaster  ", target=45000)
+
+    assert resp.status_code == 201
+    body = resp.get_json()
+    assert body["id"] > 0
+    assert body["item_name"] == "Omega Seamaster"  # stripped
+    assert body["target_price_cents"] == 45000
+    assert "created_at" in body
+
+
+def test_create_watch_then_list_contains_it(watch_client):
+    created = _create_watch(watch_client, name="Rolex Submariner", target=82500).get_json()
+
+    resp = watch_client.get("/api/watches")
+
+    assert resp.status_code == 200
+    rows = resp.get_json()
+    assert [row["id"] for row in rows] == [created["id"]]
+    assert rows[0]["item_name"] == "Rolex Submariner"
+    assert "triggered" in rows[0]
+
+
+# ---------------------------------------------------------------- validation (400)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},  # nothing at all
+        {"item_name": "", "target_price_cents": 1000},
+        {"item_name": "   ", "target_price_cents": 1000},
+        {"item_name": None, "target_price_cents": 1000},
+        {"item_name": 7, "target_price_cents": 1000},
+        {"item_name": "Omega"},  # price missing
+        {"item_name": "Omega", "target_price_cents": 0},
+        {"item_name": "Omega", "target_price_cents": -1},
+        {"item_name": "Omega", "target_price_cents": "1000"},
+        {"item_name": "Omega", "target_price_cents": 10.5},
+        {"item_name": "Omega", "target_price_cents": True},
+    ],
+)
+def test_create_watch_rejects_bad_payloads(watch_client, payload):
+    resp = watch_client.post("/api/watches", json=payload)
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+
+
+def test_bad_payload_creates_nothing(watch_client):
+    _create_watch(watch_client, target=0)
+
+    assert watch_client.get("/api/watches").get_json() == []
+
+
+# ---------------------------------------------------------------- delete
+
+
+def test_delete_watch_removes_it(watch_client):
+    watch_id = _create_watch(watch_client).get_json()["id"]
+
+    resp = watch_client.delete(f"/api/watches/{watch_id}")
+
+    assert resp.status_code == 200
+    assert watch_client.get("/api/watches").get_json() == []
+
+
+def test_delete_unknown_watch_is_404(watch_client):
+    resp = watch_client.delete("/api/watches/424242")
+
+    assert resp.status_code == 404
+    assert "error" in resp.get_json()
+
+
+# ---------------------------------------------------------------- trigger boundary
+
+
+def _set_current(watch_app, watch_id, cents):
+    watch_app.db_conn.execute(
+        "UPDATE watches SET current_price_cents = ? WHERE id = ?", (cents, watch_id)
+    )
+    watch_app.db_conn.commit()
+
+
+def _listed(watch_client, watch_id):
+    return next(
+        row
+        for row in watch_client.get("/api/watches").get_json()
+        if row["id"] == watch_id
+    )
+
+
+def test_equal_price_triggers(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45000)
+
+    assert _listed(watch_client, watch_id)["triggered"] is True
+
+
+def test_below_target_triggers(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 44999)
+
+    assert _listed(watch_client, watch_id)["triggered"] is True
+
+
+def test_above_target_does_not_trigger(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45001)
+
+    assert _listed(watch_client, watch_id)["triggered"] is False
+
+
+def test_inactive_watch_does_not_trigger_even_at_target(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45000)
+    watch_app.db_conn.execute("UPDATE watches SET active = 0 WHERE id = ?", (watch_id,))
+    watch_app.db_conn.commit()
+
+    assert _listed(watch_client, watch_id)["triggered"] is False
+
+
+def _watch(watch_app, watch_id):
+    """Re-read the stored watch row (fresh, post-``UPDATE`` state)."""
+    from app.models import get_watch
+
+    return get_watch(watch_app.db_conn, watch_id)
+
+
+def test_evaluate_watch_true_at_the_target(watch_app, watch_client):
+    """``evaluate_watch`` is the pure predicate the API surfaces."""
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45000)
+
+    assert evaluate_watch(_watch(watch_app, watch_id)) is True
+
+
+def test_evaluate_watch_false_above_the_target(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45001)
+
+    assert evaluate_watch(_watch(watch_app, watch_id)) is False
+
+
+def test_evaluate_watch_false_when_inactive(watch_app, watch_client):
+    watch_id = _create_watch(watch_client, target=45000).get_json()["id"]
+    _set_current(watch_app, watch_id, 45000)
+    watch_app.db_conn.execute("UPDATE watches SET active = 0 WHERE id = ?", (watch_id,))
+    watch_app.db_conn.commit()
+
+    assert evaluate_watch(_watch(watch_app, watch_id)) is False

@@ -124,6 +124,15 @@ CREATE TABLE IF NOT EXISTS usage (
     charge_cents  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace_id, period)
 );
+
+CREATE TABLE IF NOT EXISTS watches (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_name            TEXT    NOT NULL,
+    target_price_cents   INTEGER NOT NULL,
+    current_price_cents  INTEGER NOT NULL,
+    active               INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at           TEXT    NOT NULL
+);
 """
 
 
