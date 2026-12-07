@@ -458,16 +458,18 @@ def update_watch(
     *,
     target_price: float | None = None,
     active: bool | None = None,
+    currency: str | None = None,
 ) -> sqlite3.Row | None:
-    """Patch ``target_price`` and/or ``active``; ``None`` when the id is missing."""
+    """Patch ``target_price`` / ``active`` / ``currency``; ``None`` if missing."""
     row = get_watch(conn, watch_id)
     if row is None:
         return None
     new_target = row["target_price"] if target_price is None else target_price
     new_active = row["active"] if active is None else (1 if active else 0)
+    new_currency = row["currency"] if currency is None else currency
     conn.execute(
-        "UPDATE watch SET target_price = ?, active = ? WHERE id = ?",
-        (new_target, new_active, watch_id),
+        "UPDATE watch SET target_price = ?, active = ?, currency = ? WHERE id = ?",
+        (new_target, new_active, new_currency, watch_id),
     )
     return get_watch(conn, watch_id)
 

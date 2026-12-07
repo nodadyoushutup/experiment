@@ -7,7 +7,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``GET    /api/watches``                  — list watches (``?active=`` filter)
 - ``GET    /api/watches/summary``          — read-only watchlist totals
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
-- ``PATCH  /api/watches/<watch_id>``       — update target_price/active (200 / 400 / 404)
+- ``PATCH  /api/watches/<watch_id>``       — update target_price/active/currency (200 / 400 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
@@ -239,7 +239,7 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
 
 
 def _validate_patch(body: dict) -> tuple[dict, list[str]]:
-    """Validate a PATCH body; at least one of ``target_price`` / ``active`` required."""
+    """Validate a PATCH body; at least one updatable field required."""
     errors: list[str] = []
     fields: dict = {}
 
@@ -257,8 +257,15 @@ def _validate_patch(body: dict) -> tuple[dict, list[str]]:
         else:
             errors.append("active must be a boolean")
 
+    if "currency" in body:
+        currency = body.get("currency")
+        if isinstance(currency, str) and currency.strip():
+            fields["currency"] = currency.strip()
+        else:
+            errors.append("currency must be a non-empty string")
+
     if not fields and not errors:
-        errors.append("provide target_price and/or active")
+        errors.append("provide target_price, active, and/or currency")
 
     return fields, errors
 
@@ -385,7 +392,7 @@ def get_watch(watch_id: int):
 @bp.route("/<int:watch_id>", methods=["PATCH"])
 @bp.route("/<int:watch_id>/", methods=["PATCH"])
 def patch_watch(watch_id: int):
-    """Update ``target_price`` and/or ``active`` (200 / 400 / 404)."""
+    """Update ``target_price``, ``active``, and/or ``currency`` (200 / 400 / 404)."""
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({"errors": ["JSON object body required"]}), 400
