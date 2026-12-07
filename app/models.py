@@ -385,10 +385,15 @@ CREATE INDEX IF NOT EXISTS idx_watch_alert_watch ON watch_alert(watch_id, create
 def init_watch_db(conn: sqlite3.Connection) -> None:
     """Create the ``watch`` / ``watch_alert`` tables on *conn* (idempotent)."""
     conn.executescript(WATCH_SCHEMA_SQL)
-    try:
-        conn.execute("ALTER TABLE watch ADD COLUMN current_price_cents INTEGER")
-    except sqlite3.OperationalError:
-        pass
+    for ddl in (
+        "ALTER TABLE watch ADD COLUMN current_price_cents INTEGER",
+        "ALTER TABLE watch ADD COLUMN ends_at TEXT",
+        "ALTER TABLE watch ADD COLUMN ending_soon_notified_at TEXT",
+    ):
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError:
+            pass
     conn.commit()
 
 
