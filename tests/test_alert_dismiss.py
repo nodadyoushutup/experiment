@@ -1,0 +1,51 @@
+"""DELETE /api/alerts/<id> dismisses a price-drop alert."""
+
+from __future__ import annotations
+
+
+def _seed_price_drop(client, monkeypatch):
+    from tests.test_watches import _StubFetcher
+
+    wid = client.post(
+        "/api/watches",
+        json={"url": "https://ebay.test/dismiss", "target_price": 100},
+    ).get_json()["id"]
+    monkeypatch.setattr(
+        "app.watches.make_fetcher",
+        lambda *a, **k: _StubFetcher(price_cents=5000),
+    )
+    assert client.post(f"/api/watches/{wid}/check").status_code == 200
+    alerts = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
+    assert alerts
+    return wid, alerts[0]["id"]
+
+
+def test_delete_alert_success(client, monkeypatch):
+    wid, aid = _seed_price_drop(client, monkeypatch)
+    r = client.delete(f"/api/alerts/{aid}")
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["id"] == aid
+    assert body["dismissed_at"]
+
+
+def test_delete_alert_missing_404(client):
+    r = client.delete("/api/alerts/999999")
+    assert r.status_code == 404
+    assert r.get_json()["error"] == "alert 999999 not found"
+
+
+def test_delete_alert_second_time_404(client, monkeypatch):
+    _wid, aid = _seed_price_drop(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    r = client.delete(f"/api/alerts/{aid}")
+    assert r.status_code == 404
+
+
+def test_dismissed_hidden_from_lists(client, monkeypatch):
+    wid, aid = _seed_price_drop(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    collection = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
+    assert all(a["id"] != aid for a in collection)
+    per_watch = client.get(f"/api/watches/{wid}/alerts").get_json()
+    assert all(a["id"] != aid for a in per_watch)

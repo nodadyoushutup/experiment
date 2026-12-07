@@ -181,12 +181,14 @@ def _watch_json(row) -> dict:
 
 def _alert_json(row) -> dict:
     """Serialize a ``watch_alert`` row."""
+    keys = row.keys()
     return {
         "id": row["id"],
         "watch_id": row["watch_id"],
         "old_price": row["old_price"],
         "new_price": row["new_price"],
         "created_at": row["created_at"],
+        "dismissed_at": row["dismissed_at"] if "dismissed_at" in keys else None,
     }
 
 
@@ -507,6 +509,7 @@ def list_watch_alerts(watch_id: int):
         return jsonify({"error": f"watch {watch_id} not found"}), 404
     rows = conn.execute(
         "SELECT * FROM watch_alert WHERE watch_id = ? "
+        "AND dismissed_at IS NULL "
         "ORDER BY created_at DESC, id DESC",
         (watch_id,),
     ).fetchall()
@@ -637,7 +640,7 @@ def list_alerts():
     conn = current_app.db_conn
     direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
-        where = ["1=1"]
+        where = ["dismissed_at IS NULL"]
         params: list[object] = []
         if since:
             where.append("created_at >= ?")
@@ -682,6 +685,36 @@ def list_alerts():
     return jsonify(
         {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
     )
+
+
+
+@alerts_bp.delete("/<int:alert_id>")
+@alerts_bp.delete("/<int:alert_id>/")
+def delete_alert(alert_id: int):
+    """Dismiss one price-drop alert (soft-delete via ``dismissed_at``).
+
+    Missing or already-dismissed ids return 404. Success returns 200 with the
+    updated alert JSON (``dismissed_at`` set).
+    """
+    from datetime import datetime, timezone
+
+    conn = current_app.db_conn
+    row = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ? AND dismissed_at IS NULL",
+        (alert_id,),
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": f"alert {alert_id} not found"}), 404
+    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    conn.execute(
+        "UPDATE watch_alert SET dismissed_at = ? WHERE id = ?",
+        (stamp, alert_id),
+    )
+    conn.commit()
+    updated = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    return jsonify(_alert_json(updated)), 200
 
 
 @alerts_bp.get("/<int:alert_id>")
