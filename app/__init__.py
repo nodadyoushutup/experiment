@@ -67,8 +67,10 @@ from app.config import (
     tier_limits,
 )
 from app.db import current_period, SCHEMA_SQL
+from app.models import init_watch_db
 from app.routes import bp as bidwatch_bp
 from app.sweep import start_sweep_thread
+from app.watches import bp as watches_bp
 
 _LOG_LEVELS = {
     "critical": logging.CRITICAL,
@@ -301,6 +303,9 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
     # Seed with the resolved clock instant (not wall time) so fixtures move
     # with a pinned clock and the quota period matches the seeded rows.
     app.db_conn = SharedConnection(_open_db(db_path, now_iso=clock_now_iso()))
+    # The watch/alert tables live alongside SCHEMA_SQL and are created on the
+    # same shared connection, so ``/api/watches`` is usable on a fresh file.
+    init_watch_db(app.db_conn)
 
     # -- helpers ---------------------------------------------------------
     app.jinja_env.filters["cents"] = cents_to_dollars
@@ -309,6 +314,7 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
 
     # -- routes ----------------------------------------------------------
     app.register_blueprint(bidwatch_bp)
+    app.register_blueprint(watches_bp)
 
     # -- 404 -------------------------------------------------------------
     @app.errorhandler(404)
