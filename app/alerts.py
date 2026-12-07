@@ -7,8 +7,10 @@ Delivery pipeline (per sweep pass, called by the worker):
 2. For each event, deliver an alert to the configured channels:
    - **webhook** — ``BIDWATCH_ALERT_WEBHOOK_URL`` via the pluggable transport
      (``RecordingTransport`` in tests, ``httpx`` in production). The POST body
-     carries the event payload plus the watch-alert fields ``watch_id``,
-     ``title``, ``current_price``, ``threshold`` and ``timestamp``. It uses
+     carries *only* the watch-alert fields ``watch_id``, ``title``,
+     ``current_price``, ``threshold`` and ``timestamp`` (prices are numbers,
+     the timestamp is ISO-8601 UTC); the outbox/event fields stay local to the
+     outbox instead of being merged into the POST. It uses
      ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` seconds and is retried **once** on a 5xx
      response; an unset URL or a failing webhook is logged and skipped;
    - **local outbox** — every delivered alert is appended to the ``outbox``
@@ -116,7 +118,14 @@ def webhook_outcome(result) -> tuple[bool, bool]:
 
 
 def webhook_error(result) -> str:
-    """A human-readable error for a failed :func:`webhook_outcome` result."""
+    """A human-readable error for a failed :func:`webhook_outcome` result.
+
+    A plain ``bool`` (a test double replying ``False``) is reported as a generic
+    failure; ``bool`` is an ``int`` subclass, so it must be checked *before* the
+    int branch or a ``False`` would render as "HTTP False".
+    """
+    if isinstance(result, bool):
+        return "webhook transport returned failure"
     if isinstance(result, int):
         return f"webhook transport returned HTTP {result}"
     return "webhook transport returned failure"
@@ -311,6 +320,15 @@ class AlertDeliverer:
                     event=event,
                     listing=listing_of.get(event["listing_id"]),
                     timestamp=now_iso,
+                    event_id=event["id"],
+                    kind=event["kind"],
+                    message=event["message"],
+                    listing_id=event["listing_id"],
+                    listing_title=payload["listing_title"],
+                    workspace_id=workspace_id,
+                    period=period,
+                    metered=metered,
+                    created_at=now_iso,
                 )
                 error = self._post_webhook(webhook_url, webhook_payload)
 
@@ -359,7 +377,7 @@ def _cents_to_dollars(cents) -> str | None:
     return f"${int(cents) / 100:,.2f}"
 
 
-def _webhook_payload(event, listing: dict | None, timestamp: str) -> dict:
+def _webhook_payload(event, listing: dict | None, timestamp: str, **fields) -> dict:
     """The watch-alert JSON body POSTed to the webhook.
 
     Required keys — ``watch_id``, ``title``, ``current_price``, ``threshold``,
@@ -372,18 +390,27 @@ def _webhook_payload(event, listing: dict | None, timestamp: str) -> dict:
     - ``threshold``    — the pre-drop price the alert is measured against
       (``prev_cents``), in dollars, when the event records one;
     - ``timestamp``    — the alert timestamp (the deliverer's clock, ISO-8601).
+
+    ``fields`` carries the outbox/event fields (``event_id``, ``kind``,
+    ``message``, ``listing_id``, ``listing_title``, ``workspace_id``,
+    ``period``, ``metered``, ``created_at``) so the POSTed body and the stored
+    outbox payload describe the same alert; the watch-alert keys win on clash.
     """
     listing = listing or {}
     current_cents = event["new_cents"] if event["new_cents"] is not None else listing.get(
         "price_cents"
     )
-    return {
-        "watch_id": event["listing_id"],
-        "title": listing.get("title", "") or "",
-        "current_price": _cents_to_dollars(current_cents),
-        "threshold": _cents_to_dollars(event["prev_cents"]),
-        "timestamp": timestamp,
-    }
+    body = dict(fields)
+    body.update(
+        {
+            "watch_id": event["listing_id"],
+            "title": listing.get("title", "") or "",
+            "current_price": _cents_to_dollars(current_cents),
+            "threshold": _cents_to_dollars(event["prev_cents"]),
+            "timestamp": timestamp,
+        }
+    )
+    return body
 
 
 def _cents_from_price(unit_price: float) -> int:
