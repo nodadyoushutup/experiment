@@ -433,6 +433,21 @@ def list_active_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def list_watches_filtered(
+    conn: sqlite3.Connection, *, active: bool | None
+) -> list[sqlite3.Row]:
+    """Watches newest first; ``active`` True/False filters, ``None`` returns all."""
+    if active is None:
+        return conn.execute(
+            "SELECT * FROM watch ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+    flag = 1 if active else 0
+    return conn.execute(
+        "SELECT * FROM watch WHERE active = ? ORDER BY created_at DESC, id DESC",
+        (flag,),
+    ).fetchall()
+
+
 def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM watch WHERE id = ?", (watch_id,)).fetchone()
 
