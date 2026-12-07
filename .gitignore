@@ -20,8 +20,10 @@ ENV/
 htmlcov/
 
 # Local environment configuration
-.env
+# `.env` and `.env.example` are committed with safe development defaults
+# (README ground rule 2); any other local override stays ignored.
 .env.*
+!.env
 !.env.example
 
 # Local SQLite databases (incl. the bidwatch fallback DB)
