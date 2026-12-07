@@ -4,7 +4,7 @@
 by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 
 - ``POST   /api/watches``                  — create a watch (201 / 400)
-- ``GET    /api/watches``                  — active watches, newest first
+- ``GET    /api/watches``                  — list watches (``?active=`` filter)
 - ``GET    /api/watches/summary``          — read-only watchlist totals
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
 - ``PATCH  /api/watches/<watch_id>``       — update target_price/active (200 / 400 / 404)
@@ -346,8 +346,25 @@ def create_watch():
 @bp.route("", methods=["GET"])
 @bp.route("/", methods=["GET"])
 def list_watches():
-    """Active watches only, ``created_at DESC`` then ``id DESC``."""
-    rows = models.list_active_watches(current_app.db_conn)
+    """List watches; optional ``?active=`` filter (default active-only).
+
+    ``active`` values: omitted/``1``/``true`` → active only; ``0``/``false`` →
+    inactive only; ``all`` → every row. Anything else is ``400``.
+    """
+    raw = request.args.get("active")
+    if raw is None or raw == "":
+        active: bool | None = True
+    else:
+        key = raw.strip().lower()
+        if key in ("1", "true"):
+            active = True
+        elif key in ("0", "false"):
+            active = False
+        elif key == "all":
+            active = None
+        else:
+            return jsonify({"errors": ["active must be 1, 0, true, false, or all"]}), 400
+    rows = models.list_watches_filtered(current_app.db_conn, active=active)
     return jsonify([_watch_json(row) for row in rows])
 
 
