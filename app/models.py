@@ -375,7 +375,8 @@ CREATE TABLE IF NOT EXISTS watch_alert (
     watch_id   INTEGER NOT NULL REFERENCES watch(id) ON DELETE CASCADE,
     old_price  NUMERIC,
     new_price  NUMERIC NOT NULL,
-    created_at TEXT    NOT NULL
+    created_at TEXT    NOT NULL,
+    dismissed_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_watch_alert_watch ON watch_alert(watch_id, created_at);
@@ -389,6 +390,7 @@ def init_watch_db(conn: sqlite3.Connection) -> None:
         "ALTER TABLE watch ADD COLUMN current_price_cents INTEGER",
         "ALTER TABLE watch ADD COLUMN ends_at TEXT",
         "ALTER TABLE watch ADD COLUMN ending_soon_notified_at TEXT",
+        "ALTER TABLE watch_alert ADD COLUMN dismissed_at TEXT",
     ):
         try:
             conn.execute(ddl)
