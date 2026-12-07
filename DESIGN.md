@@ -249,3 +249,8 @@ Acceptance-criterion mapping (brief IDs → where satisfied):
   §7 (Dockerfile, GHA → GHCR, pull-based compose).
 - **AC-008** — Stage 1 is documentation only: §0 + §8; this unit creates only
   `DESIGN.md` and the two README pointer blocks.
+
+
+### GET /api/watches/summary
+
+Read-only watchlist value aggregate. Response keys: `watch_count`, `priced_watch_count`, `total_current_value`, `targeted_watch_count`, `total_target_value`, `total_savings_vs_target` (totals rounded to 2 decimals).
