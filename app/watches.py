@@ -381,10 +381,12 @@ def create_watch():
 @bp.route("", methods=["GET"])
 @bp.route("/", methods=["GET"])
 def list_watches():
-    """List watches; optional ``?active=`` filter (default active-only).
+    """List watches; optional ``?active=`` and ``?q=`` filters (default active-only).
 
     ``active`` values: omitted/``1``/``true`` → active only; ``0``/``false`` →
     inactive only; ``all`` → every row. Anything else is ``400``.
+    ``q`` is an optional case-insensitive substring match on ``url``; empty
+    ``q`` is ignored and combines with ``active``.
     """
     raw = request.args.get("active")
     if raw is None or raw == "":
@@ -399,7 +401,10 @@ def list_watches():
             active = None
         else:
             return jsonify({"errors": ["active must be 1, 0, true, false, or all"]}), 400
-    rows = models.list_watches_filtered(current_app.db_conn, active=active)
+    q = request.args.get("q")
+    rows = models.list_watches_filtered(
+        current_app.db_conn, active=active, q=q
+    )
     return jsonify([_watch_json(row) for row in rows])
 
 
