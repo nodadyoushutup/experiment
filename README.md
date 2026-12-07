@@ -101,6 +101,8 @@ delivery never raises, and the alert still lands in the local outbox.
 - `q` — case-insensitive substring match on `url` (empty ignored)
 - `sort` — `created_at` (default), `target_price`, or `url`
 - `order` — `desc` (default) or `asc`
+- `limit` — optional page size `1..100`
+- `offset` — optional skip count `>= 0` (with `limit`)
 
 ## Deliverables
 
