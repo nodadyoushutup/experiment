@@ -448,17 +448,20 @@ def list_watches_filtered(
     *,
     active: bool | None,
     q: str | None = None,
+    currency: str | None = None,
     sort: str = "created_at",
     order: str = "desc",
     limit: int | None = None,
     offset: int = 0,
 ) -> list[sqlite3.Row]:
-    """Watches with optional ``active`` / ``q`` filters and whitelist sort.
+    """Watches with optional ``active`` / ``q`` / ``currency`` filters.
 
     Optional ``q`` applies a case-insensitive substring match on ``url``.
-    Empty/whitespace ``q`` is ignored. ``sort`` / ``order`` must already be
-    validated by the caller (whitelist only — never raw SQL fragments).
-    ``limit`` / ``offset`` paginate after ordering when ``limit`` is set.
+    Empty/whitespace ``q`` is ignored. Optional ``currency`` is a
+    case-insensitive exact match on the ``currency`` column. ``sort`` /
+    ``order`` must already be validated by the caller (whitelist only —
+    never raw SQL fragments). ``limit`` / ``offset`` paginate after ordering
+    when ``limit`` is set.
     """
     needle = (q or "").strip()
     clauses: list[str] = []
@@ -469,6 +472,9 @@ def list_watches_filtered(
     if needle:
         clauses.append("LOWER(url) LIKE ?")
         params.append(f"%{needle.casefold()}%")
+    if currency:
+        clauses.append("LOWER(currency) = ?")
+        params.append(currency.casefold())
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     column = _WATCH_SORT_COLUMNS.get(sort, "created_at")
     direction = _WATCH_SORT_ORDERS.get(order, "DESC")

@@ -415,12 +415,14 @@ def create_watch():
 @bp.route("", methods=["GET"])
 @bp.route("/", methods=["GET"])
 def list_watches():
-    """List watches; optional ``?active=``, ``?q=``, ``?sort=``, ``?order=``.
+    """List watches; optional ``?active=``, ``?q=``, ``?currency=``, sort/order.
 
     ``active`` values: omitted/``1``/``true`` → active only; ``0``/``false`` →
     inactive only; ``all`` → every row. Anything else is ``400``.
     ``q`` is an optional case-insensitive substring match on ``url``; empty
     ``q`` is ignored and combines with ``active``.
+    ``currency`` is an optional 3-letter alphabetic code (case-insensitive
+    exact match); invalid values are ``400``.
     ``sort``: ``created_at`` (default), ``target_price``, or ``url``.
     ``order``: ``desc`` (default) or ``asc``.
     """
@@ -438,6 +440,12 @@ def list_watches():
         else:
             return jsonify({"errors": ["active must be 1, 0, true, false, or all"]}), 400
     q = request.args.get("q")
+    currency_raw = request.args.get("currency")
+    currency = None
+    if currency_raw is not None and str(currency_raw).strip() != "":
+        currency = str(currency_raw).strip()
+        if len(currency) != 3 or not currency.isalpha():
+            return jsonify({"errors": ["currency must be a 3-letter alphabetic code"]}), 400
     sort = (request.args.get("sort") or "created_at").strip().lower()
     order = (request.args.get("order") or "desc").strip().lower()
     if sort not in ("created_at", "target_price", "url"):
@@ -453,6 +461,7 @@ def list_watches():
         current_app.db_conn,
         active=active,
         q=q,
+        currency=currency,
         sort=sort,
         order=order,
         limit=limit,
