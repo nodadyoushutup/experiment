@@ -6,6 +6,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``POST   /api/watches``                  — create a watch (201 / 400)
 - ``GET    /api/watches``                  — active watches, newest first
 - ``GET    /api/watches/summary``          — read-only watchlist totals
+- ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
@@ -322,6 +323,16 @@ def list_watches():
     """Active watches only, ``created_at DESC`` then ``id DESC``."""
     rows = models.list_active_watches(current_app.db_conn)
     return jsonify([_watch_json(row) for row in rows])
+
+
+@bp.route("/<int:watch_id>", methods=["GET"])
+@bp.route("/<int:watch_id>/", methods=["GET"])
+def get_watch(watch_id: int):
+    """Return one watch as JSON, or 404 when it is gone."""
+    row = models.get_watch(current_app.db_conn, watch_id)
+    if row is None:
+        return jsonify({"error": f"watch {watch_id} not found"}), 404
+    return jsonify(_watch_json(row))
 
 
 @bp.route("/<int:watch_id>", methods=["DELETE"])
