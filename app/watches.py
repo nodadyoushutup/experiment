@@ -7,6 +7,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``GET    /api/watches``                  — active watches, newest first
 - ``GET    /api/watches/summary``          — read-only watchlist totals
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
+- ``PATCH  /api/watches/<watch_id>``       — update target_price/active (200 / 400 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
@@ -233,6 +234,31 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
     return fields, errors
 
 
+def _validate_patch(body: dict) -> tuple[dict, list[str]]:
+    """Validate a PATCH body; at least one of ``target_price`` / ``active`` required."""
+    errors: list[str] = []
+    fields: dict = {}
+
+    if "target_price" in body:
+        target_price = _as_number(body.get("target_price"))
+        if target_price is None:
+            errors.append("target_price must be a number")
+        else:
+            fields["target_price"] = target_price
+
+    if "active" in body:
+        active = body.get("active")
+        if isinstance(active, bool):
+            fields["active"] = active
+        else:
+            errors.append("active must be a boolean")
+
+    if not fields and not errors:
+        errors.append("provide target_price and/or active")
+
+    return fields, errors
+
+
 def _fetchable(watch) -> dict:
     """Shape a watch row so the sweep fetchers accept it as a "listing".
 
@@ -332,6 +358,24 @@ def get_watch(watch_id: int):
     row = models.get_watch(current_app.db_conn, watch_id)
     if row is None:
         return jsonify({"error": f"watch {watch_id} not found"}), 404
+    return jsonify(_watch_json(row))
+
+
+@bp.route("/<int:watch_id>", methods=["PATCH"])
+@bp.route("/<int:watch_id>/", methods=["PATCH"])
+def patch_watch(watch_id: int):
+    """Update ``target_price`` and/or ``active`` (200 / 400 / 404)."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"errors": ["JSON object body required"]}), 400
+    fields, errors = _validate_patch(body)
+    if errors:
+        return jsonify({"errors": errors}), 400
+    conn = current_app.db_conn
+    row = models.update_watch(conn, watch_id, **fields)
+    if row is None:
+        return jsonify({"error": f"watch {watch_id} not found"}), 404
+    conn.commit()
     return jsonify(_watch_json(row))
 
 

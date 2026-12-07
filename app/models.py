@@ -437,6 +437,26 @@ def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM watch WHERE id = ?", (watch_id,)).fetchone()
 
 
+def update_watch(
+    conn: sqlite3.Connection,
+    watch_id: int,
+    *,
+    target_price: float | None = None,
+    active: bool | None = None,
+) -> sqlite3.Row | None:
+    """Patch ``target_price`` and/or ``active``; ``None`` when the id is missing."""
+    row = get_watch(conn, watch_id)
+    if row is None:
+        return None
+    new_target = row["target_price"] if target_price is None else target_price
+    new_active = row["active"] if active is None else (1 if active else 0)
+    conn.execute(
+        "UPDATE watch SET target_price = ?, active = ? WHERE id = ?",
+        (new_target, new_active, watch_id),
+    )
+    return get_watch(conn, watch_id)
+
+
 def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
     """Delete a watch (its alerts cascade); ``True`` when a row was removed."""
     cur = conn.execute("DELETE FROM watch WHERE id = ?", (watch_id,))
