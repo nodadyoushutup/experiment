@@ -19,6 +19,7 @@ registered, so clients never have to follow a redirect.
 
 from __future__ import annotations
 
+import logging
 import math
 
 from flask import Blueprint, current_app, jsonify, request
@@ -26,7 +27,85 @@ from flask import Blueprint, current_app, jsonify, request
 import app.models as models
 from app.sweep import make_fetcher
 
+logger = logging.getLogger(__name__)
+
 bp = Blueprint("watches", __name__, url_prefix="/api/watches")
+
+
+# ---------------------------------------------------------------- sweep check
+
+
+def _item_name(watch) -> str:
+    """Human-readable label for *watch*: its URL's last non-empty segment.
+
+    The ``watch`` table stores no ``item_name`` column, so the label is derived
+    from the marketplace URL; when the URL carries no path segment at all the
+    URL string itself is the fallback.
+    """
+    url = watch["url"] or ""
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    segments = [segment for segment in path.split("/") if segment]
+    return segments[-1] if segments else url
+
+
+def evaluate_watch(watch, price_cents) -> bool:
+    """``True`` when *watch* is active and *price_cents* meets its target.
+
+    ``target_price`` is stored in whole currency units, so it is scaled to cents
+    before the comparison; a fetched price equal to the target triggers.
+    """
+    return (
+        bool(watch["active"])
+        and price_cents is not None
+        and int(price_cents) <= int(round(float(watch["target_price"]) * 100))
+    )
+
+
+def check_watches() -> dict:
+    """Refresh every active watch's price and report the triggered ones.
+
+    Each active watch is re-fetched through the configured fetcher, its
+    ``current_price_cents`` persisted, and every watch whose price met its
+    target is disabled (``active = 0``) so a later run cannot alert on it twice.
+    Pending alerts are then delivered once via ``app.alerts.deliver_pending``; a
+    delivery failure is logged but never fails the request.
+    """
+    conn = current_app.db_conn
+    config = current_app.config.get("BIDWATCH", {}) or {}
+    fetcher = make_fetcher(
+        config.get("FETCH_MODE", "seeded"),
+        config.get("FETCH_SEED", 42),
+        clock=current_app.now_fn,
+    )
+
+    rows = models.list_active_watches(conn)
+    triggered: list[dict] = []
+    for watch in rows:
+        price = _current_price(fetcher, watch)
+        price_cents = None if price is None else int(round(price * 100))
+        conn.execute(
+            "UPDATE watch SET current_price_cents = ? WHERE id = ?",
+            (price_cents, watch["id"]),
+        )
+        if evaluate_watch(watch, price_cents):
+            triggered.append({"id": watch["id"], "item_name": _item_name(watch)})
+            conn.execute("UPDATE watch SET active = 0 WHERE id = ?", (watch["id"],))
+    conn.commit()
+
+    try:
+        from app.alerts import deliver_pending
+
+        deliver_pending(conn, config)
+    except Exception:  # pragma: no cover - delivery is best-effort
+        logger.exception("watch alert delivery failed")
+
+    return {"checked": len(rows), "triggered": triggered}
+
+
+@bp.post("/check")
+def check_all_watches():
+    """Re-check every active watch now (``POST /api/watches/check``)."""
+    return jsonify(check_watches())
 
 
 # ---------------------------------------------------------------- helpers

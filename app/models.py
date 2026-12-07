@@ -360,6 +360,7 @@ CREATE TABLE IF NOT EXISTS watch (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     url          TEXT    NOT NULL,
     target_price NUMERIC NOT NULL,
+    current_price_cents INTEGER,
     currency     TEXT    NOT NULL DEFAULT 'USD',
     active       INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT    NOT NULL
@@ -382,6 +383,10 @@ CREATE INDEX IF NOT EXISTS idx_watch_alert_watch ON watch_alert(watch_id, create
 def init_watch_db(conn: sqlite3.Connection) -> None:
     """Create the ``watch`` / ``watch_alert`` tables on *conn* (idempotent)."""
     conn.executescript(WATCH_SCHEMA_SQL)
+    try:
+        conn.execute("ALTER TABLE watch ADD COLUMN current_price_cents INTEGER")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
 
 
