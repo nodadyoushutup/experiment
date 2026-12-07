@@ -94,6 +94,7 @@ follow it.
 
 from __future__ import annotations
 
+import logging
 import os
 
 from datetime import date, datetime
@@ -146,6 +147,12 @@ REQUIRED_LIVE_FETCH_KEYS = (
 
 _TRUE = {"1", "true", "yes", "on", "y", "t"}
 _FALSE = {"0", "false", "no", "off", "n", "f"}
+
+logger = logging.getLogger(__name__)
+
+#: Ending-soon lead time (minutes) used when ``BIDWATCH_ENDING_SOON_MINUTES``
+#: is unset — and the value a malformed or negative one falls back to.
+DEFAULT_ENDING_SOON_MINUTES = 60
 
 
 class ConfigError(RuntimeError):
@@ -293,6 +300,37 @@ def _bool(env: dict, overrides: dict, name: str, default: bool) -> bool:
     raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid boolean")
 
 
+def _ending_soon_minutes(env: dict, overrides: dict, name: str, default: int) -> int:
+    """Resolve the ending-soon lead time (minutes), falling back to *default*.
+
+    Unlike the strict readers above, a bad ``BIDWATCH_ENDING_SOON_MINUTES`` must
+    not fail app startup: an unset, non-integer or negative value falls back to
+    *default* and logs exactly one warning naming the variable and the fallback.
+    """
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    value = None
+    if not isinstance(raw, bool):
+        if isinstance(raw, int):
+            value = raw
+        else:
+            try:
+                value = int(str(raw).strip())
+            except (TypeError, ValueError):
+                value = None
+    if value is None or value < 0:
+        logger.warning(
+            "%s%s=%r is not a non-negative integer; using %d minutes",
+            ENV_PREFIX,
+            name,
+            raw,
+            default,
+        )
+        return default
+    return value
+
+
 def coerce_now(raw, *, name: str = "NOW"):
     """Normalize a ``BIDWATCH_NOW`` / ``NOW`` value into a clock override.
 
@@ -425,6 +463,12 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
         "SWEEP_AUTOSTART": _bool(env, overrides, "SWEEP_AUTOSTART", False),
         "ENDING_SOON_WINDOW_HOURS": _int(
             env, overrides, "ENDING_SOON_WINDOW_HOURS", 24
+        ),
+        # Lead time (minutes) for the one-shot ending-soon alert fired by
+        # ``check_watches``. Lenient by design: a malformed or negative value
+        # falls back to 60 minutes with one warning instead of failing startup.
+        "ENDING_SOON_MINUTES": _ending_soon_minutes(
+            env, overrides, "ENDING_SOON_MINUTES", DEFAULT_ENDING_SOON_MINUTES
         ),
         "OVER_QUOTA": _str(env, overrides, "OVER_QUOTA", "meter").lower(),
         "VALUE_HISTORY_DAYS": _int(env, overrides, "VALUE_HISTORY_DAYS", 30),

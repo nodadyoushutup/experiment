@@ -32,7 +32,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from enum import Enum
 
 from app.db import current_period
 from app.models import delivered_alerts_in_period
@@ -47,6 +48,67 @@ DEFAULT_WEBHOOK_TIMEOUT = 5.0
 #: Two attempts = the initial POST plus one retry. The retry only fires on a
 #: 5xx response (a transient server error); 4xx/success return immediately.
 MAX_WEBHOOK_ATTEMPTS = 2
+
+#: Alert kinds the delivery pipeline understands. The values are the stored
+#: ``event.kind`` / API ``type`` strings, so an enum member compares equal to
+#: the plain string.
+class AlertType(str, Enum):
+    PRICE_DROP = "price_drop"
+    ENDING_SOON = "ending_soon"
+    STATUS_CHANGE = "status_change"
+
+
+#: Default lead time for the ending-soon trigger (minutes). The resolved config
+#: always carries ``ENDING_SOON_MINUTES`` (default ``60``); this is the fallback
+#: for direct :func:`should_fire_ending_soon` callers.
+DEFAULT_ENDING_SOON_MINUTES = 60
+
+
+def should_fire_ending_soon(ends_at, now: datetime, lead_minutes: float) -> bool:
+    """True when an ending-soon alert is due for *ends_at*.
+
+    Pure predicate (no I/O, no clock of its own):
+
+    - ``ends_at`` of ``None``/empty/unparseable → ``False`` (nothing to watch);
+    - the timestamp is parsed as ISO-8601 UTC (a trailing ``Z`` and a naive
+      value are both read as UTC);
+    - fires only when ``ends_at`` is *strictly* in the future and within the
+      lead window: ``now < ends_at <= now + lead_minutes`` — the upper boundary
+      is inclusive.
+    """
+    ends_dt = _parse_iso_utc(ends_at)
+    if ends_dt is None:
+        return False
+    now_dt = _as_utc(now)
+    if ends_dt <= now_dt:
+        return False
+    try:
+        lead = timedelta(minutes=float(lead_minutes))
+    except (TypeError, ValueError):  # pragma: no cover — defensive
+        return False
+    return ends_dt <= now_dt + lead
+
+
+def _parse_iso_utc(value) -> datetime | None:
+    """Parse an ISO-8601 timestamp into an aware UTC datetime (or ``None``)."""
+    if value is None or isinstance(value, datetime):
+        return _as_utc(value) if isinstance(value, datetime) else None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        return _as_utc(datetime.fromisoformat(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Read a naive datetime as UTC and normalize aware ones to UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 # ---------------------------------------------------------------- transports
