@@ -93,6 +93,15 @@ When the webhook URL is set, each alert POSTs JSON with the keys `watch_id`,
 response; non-5xx responses and network failures are logged and swallowed so
 delivery never raises, and the alert still lands in the local outbox.
 
+## Watch list query params
+
+`GET /api/watches` supports optional filters/sort (combine freely):
+
+- `active` — `1`/`true` (default), `0`/`false`, or `all`
+- `q` — case-insensitive substring match on `url` (empty ignored)
+- `sort` — `created_at` (default), `target_price`, or `url`
+- `order` — `desc` (default) or `asc`
+
 ## Deliverables
 
 The project is complete when the repo contains:
