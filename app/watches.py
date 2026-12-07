@@ -5,6 +5,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 
 - ``POST   /api/watches``                  — create a watch (201 / 400)
 - ``GET    /api/watches``                  — active watches, newest first
+- ``GET    /api/watches/summary``          — read-only watchlist totals
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
@@ -257,6 +258,45 @@ def _current_price(fetcher, watch):
 
 
 # ---------------------------------------------------------------- routes
+
+
+
+def watchlist_summary(conn) -> dict:
+    """Aggregate watchlist value totals from the persisted ``watch`` table."""
+    rows = conn.execute(
+        "SELECT target_price, current_price_cents FROM watch"
+    ).fetchall()
+    watch_count = len(rows)
+    total_current = 0.0
+    priced = 0
+    total_target = 0.0
+    targeted = 0
+    for row in rows:
+        cents = row["current_price_cents"]
+        if cents is not None:
+            priced += 1
+            total_current += float(cents) / 100.0
+        target = row["target_price"]
+        if target is not None:
+            targeted += 1
+            total_target += float(target)
+    total_current = round(total_current, 2)
+    total_target = round(total_target, 2)
+    return {
+        "watch_count": watch_count,
+        "priced_watch_count": priced,
+        "total_current_value": total_current,
+        "targeted_watch_count": targeted,
+        "total_target_value": total_target,
+        "total_savings_vs_target": round(total_target - total_current, 2),
+    }
+
+
+@bp.get("/summary")
+@bp.get("/summary/")
+def get_watchlist_summary():
+    """Return aggregated watchlist value totals (``GET /api/watches/summary``)."""
+    return jsonify(watchlist_summary(current_app.db_conn))
 
 
 @bp.route("", methods=["POST"])
