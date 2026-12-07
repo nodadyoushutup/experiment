@@ -586,19 +586,35 @@ def list_alerts():
 
     ``?type=`` (default / ``ending_soon``): ending-soon one-shot fires from
     ``watch``. ``type=price_drop``: rows from ``watch_alert``. Unknown types
-    return an empty list.
+    return an empty list. Optional ``limit`` (default 50, max 100) and
+    ``offset`` (>=0) paginate the matching collection; response includes
+    ``alerts`` and ``total``.
     """
     alert_type = (request.args.get("type") or "").strip() or "ending_soon"
+    limit, offset, paging_error = _parse_paging(request.args)
+    if paging_error is not None:
+        return jsonify(paging_error[0]), paging_error[1]
+    if limit is None:
+        limit = 50
     conn = current_app.db_conn
     if alert_type == "price_drop":
+        total = conn.execute("SELECT COUNT(*) FROM watch_alert").fetchone()[0]
         rows = conn.execute(
-            "SELECT * FROM watch_alert ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM watch_alert ORDER BY created_at DESC, id DESC "
+            "LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
-        return jsonify([_alert_json(row) for row in rows])
+        return jsonify({"alerts": [_alert_json(row) for row in rows], "total": int(total)})
     if alert_type != "ending_soon":
-        return jsonify([])
+        return jsonify({"alerts": [], "total": 0})
+    total = conn.execute(
+        "SELECT COUNT(*) FROM watch WHERE ending_soon_notified_at IS NOT NULL"
+    ).fetchone()[0]
     rows = conn.execute(
         "SELECT * FROM watch WHERE ending_soon_notified_at IS NOT NULL "
-        "ORDER BY ending_soon_notified_at DESC, id DESC"
+        "ORDER BY ending_soon_notified_at DESC, id DESC LIMIT ? OFFSET ?",
+        (limit, offset),
     ).fetchall()
-    return jsonify([_ending_soon_alert_json(row) for row in rows])
+    return jsonify(
+        {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
+    )
