@@ -70,7 +70,7 @@ from app.db import current_period, SCHEMA_SQL
 from app.models import init_watch_db
 from app.routes import bp as bidwatch_bp
 from app.sweep import start_sweep_thread
-from app.watches import bp as watches_bp
+from app.watches import alerts_bp, bp as watches_bp
 
 _LOG_LEVELS = {
     "critical": logging.CRITICAL,
@@ -315,6 +315,7 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
     # -- routes ----------------------------------------------------------
     app.register_blueprint(bidwatch_bp)
     app.register_blueprint(watches_bp)
+    app.register_blueprint(alerts_bp)
 
     # -- 404 -------------------------------------------------------------
     @app.errorhandler(404)

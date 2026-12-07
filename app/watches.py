@@ -22,14 +22,19 @@ from __future__ import annotations
 import logging
 import math
 
+from datetime import datetime, timezone
+
 from flask import Blueprint, current_app, jsonify, request
 
 import app.models as models
+from app.alerts import should_fire_ending_soon
+from app.db import utc_now_iso
 from app.sweep import make_fetcher
 
 logger = logging.getLogger(__name__)
 
 bp = Blueprint("watches", __name__, url_prefix="/api/watches")
+alerts_bp = Blueprint("watch_alerts", __name__, url_prefix="/api/alerts")
 
 
 # ---------------------------------------------------------------- sweep check
@@ -65,10 +70,12 @@ def check_watches() -> dict:
     """Refresh every active watch's price and report the triggered ones.
 
     Each active watch is re-fetched through the configured fetcher, its
-    ``current_price_cents`` persisted, and every watch whose price met its
-    target is disabled (``active = 0``) so a later run cannot alert on it twice.
-    Pending alerts are then delivered once via ``app.alerts.deliver_pending``; a
-    delivery failure is logged but never fails the request.
+    ``current_price_cents`` / ``ends_at`` persisted, and every watch whose price
+    met its target is disabled (``active = 0``) so a later run cannot alert on
+    it twice. Ending-soon fires at most once per watch per listing end via
+    ``ending_soon_notified_at``. Pending alerts are then delivered once via
+    ``app.alerts.deliver_pending``; a delivery failure is logged but never
+    fails the request.
     """
     conn = current_app.db_conn
     config = current_app.config.get("BIDWATCH", {}) or {}
@@ -77,19 +84,53 @@ def check_watches() -> dict:
         config.get("FETCH_SEED", 42),
         clock=current_app.now_fn,
     )
+    lead = float(config.get("ENDING_SOON_MINUTES", 60) or 60)
+    now = current_app.now_fn()
+    if not isinstance(now, datetime):
+        now = datetime.now(timezone.utc)
 
     rows = models.list_active_watches(conn)
     triggered: list[dict] = []
+    ending_soon: list[dict] = []
     for watch in rows:
-        price = _current_price(fetcher, watch)
-        price_cents = None if price is None else int(round(price * 100))
+        result = fetcher.fetch(_fetchable(watch))
+        price_cents = None if not result or result.get("price_cents") is None else int(result["price_cents"])
+        new_ends = None if not result else result.get("ends_at")
+        if new_ends is None:
+            new_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
+        old_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
+        notified = (
+            watch["ending_soon_notified_at"]
+            if "ending_soon_notified_at" in watch.keys()
+            else None
+        )
+        if new_ends != old_ends:
+            notified = None
         conn.execute(
-            "UPDATE watch SET current_price_cents = ? WHERE id = ?",
-            (price_cents, watch["id"]),
+            "UPDATE watch SET current_price_cents = ?, ends_at = ?, "
+            "ending_soon_notified_at = ? WHERE id = ?",
+            (price_cents, new_ends, notified, watch["id"]),
         )
         if evaluate_watch(watch, price_cents):
             triggered.append({"id": watch["id"], "item_name": _item_name(watch)})
             conn.execute("UPDATE watch SET active = 0 WHERE id = ?", (watch["id"],))
+            continue
+        if notified:
+            continue
+        if should_fire_ending_soon(new_ends, now, lead):
+            fired_at = utc_now_iso()
+            models.insert_watch_alert(
+                conn,
+                watch_id=watch["id"],
+                old_price=None,
+                new_price=(None if price_cents is None else price_cents / 100.0),
+                created_at=fired_at,
+            )
+            conn.execute(
+                "UPDATE watch SET ending_soon_notified_at = ? WHERE id = ?",
+                (fired_at, watch["id"]),
+            )
+            ending_soon.append({"id": watch["id"], "item_name": _item_name(watch)})
     conn.commit()
 
     try:
@@ -99,7 +140,11 @@ def check_watches() -> dict:
     except Exception:  # pragma: no cover - delivery is best-effort
         logger.exception("watch alert delivery failed")
 
-    return {"checked": len(rows), "triggered": triggered}
+    return {
+        "checked": len(rows),
+        "triggered": triggered,
+        "ending_soon": ending_soon,
+    }
 
 
 @bp.post("/check")
@@ -193,11 +238,12 @@ def _fetchable(watch) -> dict:
     has no stored price, so the seeded drift is centred on its target (``live``
     mode ignores that and uses ``url``).
     """
+    ends_at = watch["ends_at"] if "ends_at" in watch.keys() else None
     return {
         "id": watch["id"],
         "url": watch["url"],
         "status": "active",
-        "ends_at": None,
+        "ends_at": ends_at,
         "price_cents": int(round(float(watch["target_price"]) * 100)),
     }
 
@@ -303,3 +349,30 @@ def check_watch(watch_id: int):
             "alert": alert,
         }
     )
+
+
+def _ending_soon_alert_json(watch) -> dict:
+    """Shape a fired ending-soon alert for ``GET /api/alerts``."""
+    cents = watch["current_price_cents"] if "current_price_cents" in watch.keys() else None
+    return {
+        "watch_id": watch["id"],
+        "title": _item_name(watch),
+        "current_price": None if cents is None else cents / 100.0,
+        "ends_at": watch["ends_at"] if "ends_at" in watch.keys() else None,
+        "fired_at": watch["ending_soon_notified_at"],
+    }
+
+
+@alerts_bp.get("")
+@alerts_bp.get("/")
+def list_alerts():
+    """Return persisted alerts; ``?type=ending_soon`` filters to one-shot fires."""
+    alert_type = (request.args.get("type") or "").strip()
+    conn = current_app.db_conn
+    if alert_type and alert_type != "ending_soon":
+        return jsonify([])
+    rows = conn.execute(
+        "SELECT * FROM watch WHERE ending_soon_notified_at IS NOT NULL "
+        "ORDER BY ending_soon_notified_at DESC, id DESC"
+    ).fetchall()
+    return jsonify([_ending_soon_alert_json(row) for row in rows])
