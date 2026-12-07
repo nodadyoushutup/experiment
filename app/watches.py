@@ -15,6 +15,8 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
   record an alert only when it is *strictly* below the watch's target
 - ``GET    /api/alerts``                    — list persisted alerts (``?type=``)
 - ``GET    /api/alerts/<alert_id>``         — one persisted alert (200 / 404)
+- ``PATCH  /api/alerts/<alert_id>``         — restore a dismissed alert with
+  ``{"dismissed": false}`` (200 / 400 / 404)
 
 The price comes from the pluggable sweep fetcher (``app.sweep.make_fetcher``,
 ``BIDWATCH_FETCH_MODE`` = ``seeded``/``live``), so tests stay offline while the
@@ -746,6 +748,43 @@ def delete_alert(alert_id: int):
         "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
     ).fetchone()
     return jsonify(_alert_json(updated)), 200
+
+
+@alerts_bp.patch("/<int:alert_id>")
+@alerts_bp.patch("/<int:alert_id>/")
+def restore_alert(alert_id: int):
+    """Restore a dismissed price-drop alert (``PATCH /api/alerts/<id>``).
+
+    The JSON body must contain ``dismissed`` set to ``false``; the stored
+    ``dismissed_at`` is cleared and the updated alert is returned with
+    ``dismissed`` false. Unknown ids are ``404``; a missing / non-JSON body, a
+    missing ``dismissed`` key, or any value other than ``false`` is ``400``.
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON object body required"}), 400
+    if "dismissed" not in body:
+        return jsonify({"error": "dismissed is required"}), 400
+    if body.get("dismissed") is not False:
+        return jsonify({"error": "dismissed must be false"}), 400
+
+    conn = current_app.db_conn
+    row = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": f"alert {alert_id} not found"}), 404
+    conn.execute(
+        "UPDATE watch_alert SET dismissed_at = NULL WHERE id = ?",
+        (alert_id,),
+    )
+    conn.commit()
+    updated = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    payload = _alert_json(updated)
+    payload["type"] = "price_drop"
+    return jsonify(payload), 200
 
 
 @alerts_bp.get("/<int:alert_id>")
