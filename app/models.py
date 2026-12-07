@@ -342,3 +342,114 @@ def bump_usage(
         """,
         (workspace_id, period, charge_cents, charge_cents),
     )
+
+
+# ---------------------------------------------------------------- watch / alert
+
+#: Watch/alert DDL, applied on top of ``SCHEMA_SQL`` by :func:`init_watch_db`.
+#:
+#: ``watch`` tracks a marketplace URL with a target price; ``watch_alert``
+#: records each fetched price that fell below it. The alert table is named
+#: ``watch_alert`` — ``alert`` is already taken by the delivery/metering table
+#: in ``app.db.SCHEMA_SQL`` (``workspace_id`` / ``event_id`` / ``period`` /
+#: ``channel``), so the watch feature keeps its own table. Its
+#: ``REFERENCES watch(id) ON DELETE CASCADE`` is enforced because the shared
+#: connection runs ``PRAGMA foreign_keys = ON``.
+WATCH_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS watch (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    url          TEXT    NOT NULL,
+    target_price NUMERIC NOT NULL,
+    currency     TEXT    NOT NULL DEFAULT 'USD',
+    active       INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_watch_active ON watch(active, created_at);
+
+CREATE TABLE IF NOT EXISTS watch_alert (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_id   INTEGER NOT NULL REFERENCES watch(id) ON DELETE CASCADE,
+    old_price  NUMERIC,
+    new_price  NUMERIC NOT NULL,
+    created_at TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_watch_alert_watch ON watch_alert(watch_id, created_at);
+"""
+
+
+def init_watch_db(conn: sqlite3.Connection) -> None:
+    """Create the ``watch`` / ``watch_alert`` tables on *conn* (idempotent)."""
+    conn.executescript(WATCH_SCHEMA_SQL)
+    conn.commit()
+
+
+def init_db(app) -> None:
+    """Create the watch/alert tables against *app*'s shared connection.
+
+    ``create_app`` calls :func:`init_watch_db` directly; this wrapper is for
+    callers (and tests) that hand over the app instead of its connection.
+    """
+    conn = getattr(app, "db_conn", None)
+    if conn is None:
+        conn = app
+    init_watch_db(conn)
+
+
+def create_watch(
+    conn: sqlite3.Connection,
+    *,
+    url: str,
+    target_price: float,
+    currency: str = "USD",
+    active: bool = True,
+) -> sqlite3.Row | None:
+    """Insert a watch and return the stored row (``active`` normalized to 0/1)."""
+    cur = conn.execute(
+        "INSERT INTO watch (url, target_price, currency, active, created_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (url, target_price, currency, 1 if active else 0, utc_now_iso()),
+    )
+    return get_watch(conn, cur.lastrowid)
+
+
+def list_active_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Enabled watches, newest first (``created_at DESC, id DESC``)."""
+    return conn.execute(
+        "SELECT * FROM watch WHERE active = 1 ORDER BY created_at DESC, id DESC"
+    ).fetchall()
+
+
+def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM watch WHERE id = ?", (watch_id,)).fetchone()
+
+
+def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
+    """Delete a watch (its alerts cascade); ``True`` when a row was removed."""
+    cur = conn.execute("DELETE FROM watch WHERE id = ?", (watch_id,))
+    return cur.rowcount > 0
+
+
+def insert_watch_alert(
+    conn: sqlite3.Connection,
+    *,
+    watch_id: int,
+    old_price: float | None,
+    new_price: float,
+    created_at: str | None = None,
+) -> sqlite3.Row | None:
+    """Record one price-drop alert and return the stored row.
+
+    Named ``insert_watch_alert`` (not ``insert_alert``): :func:`insert_alert`
+    above already inserts the delivery/metering alert row, so the watch alert
+    keeps its own name rather than shadowing it.
+    """
+    cur = conn.execute(
+        "INSERT INTO watch_alert (watch_id, old_price, new_price, created_at)"
+        " VALUES (?, ?, ?, ?)",
+        (watch_id, old_price, new_price, created_at or utc_now_iso()),
+    )
+    return conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (cur.lastrowid,)
+    ).fetchone()
