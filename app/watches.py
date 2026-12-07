@@ -13,6 +13,8 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``GET    /api/watches/<watch_id>/alerts`` — price-drop alerts for one watch
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
+- ``GET    /api/alerts``                    — list persisted alerts (``?type=``)
+- ``GET    /api/alerts/<alert_id>``         — one persisted alert (200 / 404)
 
 The price comes from the pluggable sweep fetcher (``app.sweep.make_fetcher``,
 ``BIDWATCH_FETCH_MODE`` = ``seeded``/``live``), so tests stay offline while the
@@ -632,3 +634,31 @@ def list_alerts():
     return jsonify(
         {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
     )
+
+
+@alerts_bp.get("/<int:alert_id>")
+@alerts_bp.get("/<int:alert_id>/")
+def get_alert(alert_id: int):
+    """Return a single persisted alert by id (same shape as ``GET /api/alerts``).
+
+    ``?type=price_drop`` selects a ``watch_alert`` row serialized with
+    :func:`_alert_json`; anything else selects an ending-soon ``watch`` row
+    serialized with :func:`_ending_soon_alert_json`. A missing id is a ``404``
+    with ``{"error": "alert not found"}``.
+    """
+    conn = current_app.db_conn
+    alert_type = (request.args.get("type") or "").strip()
+    if alert_type == "price_drop":
+        row = conn.execute(
+            "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+        ).fetchone()
+        if row is None:
+            return jsonify({"error": "alert not found"}), 404
+        return jsonify(_alert_json(row))
+    row = conn.execute(
+        "SELECT * FROM watch WHERE id = ? AND ending_soon_notified_at IS NOT NULL",
+        (alert_id,),
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": "alert not found"}), 404
+    return jsonify(_ending_soon_alert_json(row))
