@@ -6,6 +6,7 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``POST   /api/watches``                  — create a watch (201 / 400)
 - ``GET    /api/watches``                  — list watches (``?active=`` filter)
 - ``GET    /api/watches/summary``          — read-only watchlist totals
+- ``GET    /api/watches/quota``            — active used / tier limit / remaining
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
 - ``PATCH  /api/watches/<watch_id>``       — update target_price/active/currency (200 / 400 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
@@ -335,6 +336,28 @@ def watchlist_summary(conn) -> dict:
 def get_watchlist_summary():
     """Return aggregated watchlist value totals (``GET /api/watches/summary``)."""
     return jsonify(watchlist_summary(current_app.db_conn))
+
+
+def watch_quota(conn, config: dict) -> dict:
+    """Active watch usage vs the configured per-tier limit."""
+    used = conn.execute(
+        "SELECT COUNT(*) AS n FROM watch WHERE active = 1"
+    ).fetchone()["n"]
+    tier = str(config.get("TIER") or "pro").lower()
+    if tier == "free":
+        limit = int(config.get("FREE_WATCH_LIMIT", 5))
+    else:
+        limit = int(config.get("PRO_WATCH_LIMIT", 50))
+    remaining = max(0, limit - used)
+    return {"used": used, "limit": limit, "remaining": remaining}
+
+
+@bp.get("/quota")
+@bp.get("/quota/")
+def get_watch_quota():
+    """Return ``used`` / ``limit`` / ``remaining`` for active watches."""
+    config = current_app.config.get("BIDWATCH", {}) or {}
+    return jsonify(watch_quota(current_app.db_conn, config))
 
 
 @bp.route("", methods=["POST"])
