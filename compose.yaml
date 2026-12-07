@@ -1,0 +1,101 @@
+# Stage 5 — Bidwatch compose stack (DESIGN.md §4, §7; README ground rules 2 & 3).
+#
+# This file is deliberately **pull-based**: it only names the `:latest` image
+# tag that the Stage 4 workflow (.github/workflows/build.yml) publishes to
+# GHCR. There is no `build:` key anywhere, so the human surface is exactly the
+# one the README documents:
+#
+#   git pull
+#   docker compose pull
+#   docker compose up -d
+#   ...                      # click the app
+#   docker compose down
+#
+# `docker compose up -d` therefore always runs the newest published image, and
+# `down`/`up` picks up a new build without any local rebuild step. The agent
+# never starts this stack (README ground rule 3) — the image is verified by
+# `python -m pytest tests/ -v`, and starting containers is a human step.
+#
+# Runtime configuration lives in `.env` (committed, per README ground rule 2)
+# and is injected wholesale via `env_file:` — the `BIDWATCH_*` variables from
+# DESIGN.md §6 are the single source of truth for the app's settings. The image
+# carries matching defaults (Dockerfile), so `.env` only has to override what
+# the human wants to change.
+
+# Explicit project name so the stack, network and volume are named
+# `bidwatch` regardless of the directory the repo was cloned into.
+name: bidwatch
+
+services:
+  bidwatch:
+    # The image built and pushed by GitHub Actions (DESIGN.md §7):
+    # `ghcr.io/<owner>/experiment/bidwatch:latest`. Owner is lower-cased
+    # because GHCR rejects uppercase repository paths.
+    image: ghcr.io/nodadyoushutup/experiment/bidwatch:latest
+
+    # `up` re-checks the registry for a newer `:latest` instead of silently
+    # reusing whatever was pulled last — this is what makes the documented
+    # `docker compose pull && docker compose up -d` flow "latest image on up".
+    pull_policy: always
+
+    container_name: bidwatch
+    restart: unless-stopped
+
+    # Single place for runtime configuration (README ground rule 2): every
+    # `BIDWATCH_*` variable from DESIGN.md §6 comes from the committed `.env`.
+    env_file:
+      - .env
+
+    # Container-facing port, published on the host. `BIDWATCH_PORT` is read
+    # from `.env` (default 8080) and must match the port the app binds.
+    ports:
+      - "${BIDWATCH_PORT:-8080}:${BIDWATCH_PORT:-8080}"
+
+    volumes:
+      # Host-side data volume mounted at /data: the SQLite database
+      # (`BIDWATCH_DB_PATH`, default /data/bidwatch.db) lives here, so the
+      # watchlist, snapshots, events and metered alert counters survive
+      # `docker compose down` / `up` and image pulls (DESIGN.md §7).
+      #
+      # `bidwatch-data` is a host-managed named volume, which is what makes the
+      # non-root image user work out of the box: a fresh named volume inherits
+      # /data's ownership from the image (uid/gid 1001, `bidwatch`), so SQLite
+      # can create and write the database file with no host-side setup.
+      - bidwatch-data:/data
+      #
+      # Alternative: bind-mount a host directory instead of the named volume.
+      # The host directory is owned by *you*, not uid 1001, so run
+      # `sudo chown -R 1001:1001 ./data` first or the app cannot write the DB.
+      # - ./data:/data
+
+      # Optional live-source mount (README ground rule 3): the host's `app/`
+      # shadows the copy baked into the image, so a `docker compose restart`
+      # picks up code edits without a rebuild. Read-only on purpose — the
+      # container writes only to /data. Comment this out to run exactly the
+      # published image. Dependencies still come from the image's pinned venv
+      # (`requirements.txt`), so a dependency change needs a new image.
+      - ./app:/srv/bidwatch/app:ro
+
+    healthcheck:
+      # The app has no dedicated /health route; the dashboard at "/" is the
+      # liveness signal. `python` is the image's venv interpreter, so no
+      # curl/wget is needed in the slim base image. `$$` keeps the port
+      # expansion for the container shell instead of compose's own .env
+      # interpolation.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request as u;
+          u.urlopen('http://127.0.0.1:$${BIDWATCH_PORT:-8080}/', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  # The named host volume mounted at /data (above): the SQLite database file
+  # and its -journal/WAL sidecars. Docker creates it on first `up`; inspect it
+  # with `docker volume inspect bidwatch_bidwatch-data`. A fresh volume
+  # inherits /data's ownership from the image (uid/gid 1001, the non-root
+  # `bidwatch` user), so the app can write it without a host-side chown.
+  bidwatch-data:
