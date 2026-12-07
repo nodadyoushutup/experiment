@@ -448,12 +448,15 @@ def list_watches_filtered(
     q: str | None = None,
     sort: str = "created_at",
     order: str = "desc",
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[sqlite3.Row]:
     """Watches with optional ``active`` / ``q`` filters and whitelist sort.
 
     Optional ``q`` applies a case-insensitive substring match on ``url``.
     Empty/whitespace ``q`` is ignored. ``sort`` / ``order`` must already be
     validated by the caller (whitelist only — never raw SQL fragments).
+    ``limit`` / ``offset`` paginate after ordering when ``limit`` is set.
     """
     needle = (q or "").strip()
     clauses: list[str] = []
@@ -467,10 +470,11 @@ def list_watches_filtered(
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     column = _WATCH_SORT_COLUMNS.get(sort, "created_at")
     direction = _WATCH_SORT_ORDERS.get(order, "DESC")
-    return conn.execute(
-        f"SELECT * FROM watch {where} ORDER BY {column} {direction}, id DESC",
-        params,
-    ).fetchall()
+    sql = f"SELECT * FROM watch {where} ORDER BY {column} {direction}, id DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([int(limit), int(offset)])
+    return conn.execute(sql, params).fetchall()
 
 
 def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:

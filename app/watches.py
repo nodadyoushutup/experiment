@@ -410,8 +410,32 @@ def list_watches():
         return jsonify({"errors": ["sort must be created_at, target_price, or url"]}), 400
     if order not in ("asc", "desc"):
         return jsonify({"errors": ["order must be asc or desc"]}), 400
+    limit: int | None = None
+    offset = 0
+    if "limit" in request.args:
+        raw_limit = (request.args.get("limit") or "").strip()
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            return jsonify({"errors": ["limit must be an integer 1..100"]}), 400
+        if limit < 1 or limit > 100:
+            return jsonify({"errors": ["limit must be an integer 1..100"]}), 400
+    if "offset" in request.args:
+        raw_offset = (request.args.get("offset") or "").strip()
+        try:
+            offset = int(raw_offset)
+        except ValueError:
+            return jsonify({"errors": ["offset must be an integer >= 0"]}), 400
+        if offset < 0:
+            return jsonify({"errors": ["offset must be an integer >= 0"]}), 400
     rows = models.list_watches_filtered(
-        current_app.db_conn, active=active, q=q, sort=sort, order=order
+        current_app.db_conn,
+        active=active,
+        q=q,
+        sort=sort,
+        order=order,
+        limit=limit,
+        offset=offset,
     )
     return jsonify([_watch_json(row) for row in rows])
 
