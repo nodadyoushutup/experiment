@@ -182,13 +182,15 @@ def _watch_json(row) -> dict:
 def _alert_json(row) -> dict:
     """Serialize a ``watch_alert`` row."""
     keys = row.keys()
+    dismissed_at = row["dismissed_at"] if "dismissed_at" in keys else None
     return {
         "id": row["id"],
         "watch_id": row["watch_id"],
         "old_price": row["old_price"],
         "new_price": row["new_price"],
         "created_at": row["created_at"],
-        "dismissed_at": row["dismissed_at"] if "dismissed_at" in keys else None,
+        "dismissed_at": dismissed_at,
+        "dismissed": dismissed_at is not None,
     }
 
 
@@ -629,7 +631,7 @@ def list_alerts():
     ``price``) and ``order`` (``desc`` default, or ``asc``) control the
     ordering; invalid values are ``400``. Optional ``limit`` (default 50, max
     100) and ``offset`` (>=0) paginate the matching collection; response
-    includes ``alerts`` and ``total``.
+    includes ``alerts`` and ``total``. Optional ``include_dismissed`` (default false) includes soft-dismissed price-drop rows when true.
     """
     alert_type = (request.args.get("type") or "").strip() or "ending_soon"
     sort = (request.args.get("sort") or "created_at").strip().lower()
@@ -646,10 +648,17 @@ def list_alerts():
         return jsonify(paging_error[0]), paging_error[1]
     if limit is None:
         limit = 50
+    include_raw = (request.args.get("include_dismissed") or "").strip().lower()
+    if include_raw in ("", "0", "false", "no"):
+        include_dismissed = False
+    elif include_raw in ("1", "true", "yes"):
+        include_dismissed = True
+    else:
+        return jsonify({"errors": ["include_dismissed must be 1, 0, true, or false"]}), 400
     conn = current_app.db_conn
     direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
-        where = ["dismissed_at IS NULL"]
+        where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
         params: list[object] = []
         if since:
             where.append("created_at >= ?")
