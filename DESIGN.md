@@ -254,3 +254,15 @@ Acceptance-criterion mapping (brief IDs → where satisfied):
 ### GET /api/watches/summary
 
 Read-only watchlist value aggregate. Response keys: `watch_count`, `priced_watch_count`, `total_current_value`, `targeted_watch_count`, `total_target_value`, `total_savings_vs_target` (totals rounded to 2 decimals).
+
+### DELETE /api/watches/<watch_id>
+
+Remove a persisted watch by id. Implemented on the watches blueprint
+(`app/watches.py`), not the server-rendered `app/routes.py` pages.
+
+| Status | When |
+|--------|------|
+| **204 No Content** | Watch row deleted (empty body). Related `watch_alert` rows cascade. |
+| **404 Not Found** | No watch with that id. JSON body includes an `error` message. |
+
+Verification: `python -m pytest tests/test_watch_delete.py -v`.
