@@ -396,6 +396,10 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
             "ALERT_QUOTA_MONTHLY",
             limits["ALERT_QUOTA_MONTHLY"],
         ),
+        # Per-tier watch limits (see app.watches.check_watch_quota): how many
+        # active watches a workspace may keep. Resolved once, at load time.
+        "FREE_WATCH_LIMIT": _int(env, overrides, "FREE_WATCH_LIMIT", 5),
+        "PRO_WATCH_LIMIT": _int(env, overrides, "PRO_WATCH_LIMIT", 50),
         "ALERT_UNIT_PRICE": _float(env, overrides, "ALERT_UNIT_PRICE", 0.005),
         "FETCH_MODE": _str(env, overrides, "FETCH_MODE", "seeded").lower(),
         "FETCH_SEED": _int(env, overrides, "FETCH_SEED", 42),
