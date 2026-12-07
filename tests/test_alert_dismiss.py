@@ -1,4 +1,7 @@
-"""DELETE /api/alerts/<id> dismisses a price-drop alert."""
+"""DELETE /api/alerts/<id> dismisses a price-drop alert.
+
+Restoring a dismissed alert is covered by tests/test_alert_restore.py.
+"""
 
 from __future__ import annotations
 
@@ -49,3 +52,13 @@ def test_dismissed_hidden_from_lists(client, monkeypatch):
     assert all(a["id"] != aid for a in collection)
     per_watch = client.get(f"/api/watches/{wid}/alerts").get_json()
     assert all(a["id"] != aid for a in per_watch)
+
+
+def test_patch_restores_dismissed_alert(client, monkeypatch):
+    _wid, aid = _seed_price_drop(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    r = client.patch(f"/api/alerts/{aid}", json={"dismissed": False})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["id"] == aid
+    assert body["dismissed"] is False

@@ -541,6 +541,29 @@ def insert_watch_alert(
     ).fetchone()
 
 
+def restore_watch_alert(
+    conn: sqlite3.Connection, alert_id: int
+) -> sqlite3.Row | None:
+    """Clear the dismissed state of one watch alert.
+
+    Returns the refreshed row, or ``None`` when no alert has that id. The
+    inverse of the dismiss path (which sets ``dismissed_at``); no other column
+    is touched.
+    """
+    row = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    conn.execute(
+        "UPDATE watch_alert SET dismissed_at = NULL WHERE id = ?", (alert_id,)
+    )
+    conn.commit()
+    return conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+
+
 # ---------------------------------------------------------------- tracked watches
 
 
