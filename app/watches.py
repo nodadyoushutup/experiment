@@ -622,6 +622,27 @@ def _parse_since_until():
     return since, until, None
 
 
+def _include_dismissed_arg() -> tuple[bool, tuple | None]:
+    """Parse the optional ``include_dismissed`` query param.
+
+    Returns ``(include_dismissed, error_response)``. Accepted spellings mirror
+    the other boolean args: absent/``0``/``false``/``no`` mean ``False`` and
+    ``1``/``true``/``yes`` mean ``True``; anything else is a ready-to-return
+    ``400`` error tuple.
+    """
+    raw = (request.args.get("include_dismissed") or "").strip().lower()
+    if raw in ("", "0", "false", "no"):
+        return False, None
+    if raw in ("1", "true", "yes"):
+        return True, None
+    return None, (jsonify({"errors": ["include_dismissed must be 1, 0, true, or false"]}), 400)
+
+
+def _type_arg() -> str:
+    """Read the optional ``type`` query param, defaulting to ``ending_soon``."""
+    return (request.args.get("type") or "").strip().lower() or "ending_soon"
+
+
 @alerts_bp.get("")
 @alerts_bp.get("/")
 def list_alerts():
@@ -638,7 +659,7 @@ def list_alerts():
     ``400``. Optional ``include_dismissed`` (default false) includes
     soft-dismissed price-drop rows when true.
     """
-    alert_type = (request.args.get("type") or "").strip() or "ending_soon"
+    alert_type = _type_arg()
     watch_id = None
     if "watch_id" in request.args:
         raw_watch_id = (request.args.get("watch_id") or "").strip()
@@ -660,13 +681,9 @@ def list_alerts():
         return jsonify(paging_error[0]), paging_error[1]
     if limit is None:
         limit = 50
-    include_raw = (request.args.get("include_dismissed") or "").strip().lower()
-    if include_raw in ("", "0", "false", "no"):
-        include_dismissed = False
-    elif include_raw in ("1", "true", "yes"):
-        include_dismissed = True
-    else:
-        return jsonify({"errors": ["include_dismissed must be 1, 0, true, or false"]}), 400
+    include_dismissed, dismissed_err = _include_dismissed_arg()
+    if dismissed_err is not None:
+        return dismissed_err
     conn = current_app.db_conn
     direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
@@ -697,6 +714,9 @@ def list_alerts():
         return jsonify({"alerts": [], "total": 0})
     where = ["ending_soon_notified_at IS NOT NULL"]
     params = []
+    if watch_id is not None:
+        where.append("id = ?")
+        params.append(watch_id)
     if since:
         where.append("ending_soon_notified_at >= ?")
         params.append(since)
