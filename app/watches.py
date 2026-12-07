@@ -161,12 +161,16 @@ def check_all_watches():
 
 def _watch_json(row) -> dict:
     """Serialize a ``watch`` row (``active`` as a real boolean)."""
+    cents = None
+    if "current_price_cents" in row.keys():
+        cents = row["current_price_cents"]
     return {
         "id": row["id"],
         "url": row["url"],
         "target_price": row["target_price"],
         "currency": row["currency"],
         "active": bool(row["active"]),
+        "current_price": None if cents is None else cents / 100.0,
         "created_at": row["created_at"],
     }
 
