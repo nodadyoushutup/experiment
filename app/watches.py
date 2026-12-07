@@ -297,6 +297,36 @@ def _current_price(fetcher, watch):
     return int(result["price_cents"]) / 100.0
 
 
+def _parse_paging(args) -> tuple[int | None, int, tuple | None]:
+    """Parse the shared ``limit``/``offset`` query params for list endpoints.
+
+    Returns ``(limit, offset, error)``: *limit* is ``None`` when the parameter
+    was absent (each caller decides its own default), *offset* defaults to
+    ``0``, and *error* is a ready-to-return ``(payload, status)`` tuple when a
+    value is not an integer in range — otherwise ``None``. ``limit`` must be
+    ``1..100`` and ``offset`` must be ``>= 0``.
+    """
+    limit: int | None = None
+    offset = 0
+    if "limit" in args:
+        raw_limit = (args.get("limit") or "").strip()
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            return None, 0, ({"errors": ["limit must be an integer 1..100"]}, 400)
+        if limit < 1 or limit > 100:
+            return None, 0, ({"errors": ["limit must be an integer 1..100"]}, 400)
+    if "offset" in args:
+        raw_offset = (args.get("offset") or "").strip()
+        try:
+            offset = int(raw_offset)
+        except ValueError:
+            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
+        if offset < 0:
+            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
+    return limit, offset, None
+
+
 # ---------------------------------------------------------------- routes
 
 
@@ -412,22 +442,9 @@ def list_watches():
         return jsonify({"errors": ["order must be asc or desc"]}), 400
     limit: int | None = None
     offset = 0
-    if "limit" in request.args:
-        raw_limit = (request.args.get("limit") or "").strip()
-        try:
-            limit = int(raw_limit)
-        except ValueError:
-            return jsonify({"errors": ["limit must be an integer 1..100"]}), 400
-        if limit < 1 or limit > 100:
-            return jsonify({"errors": ["limit must be an integer 1..100"]}), 400
-    if "offset" in request.args:
-        raw_offset = (request.args.get("offset") or "").strip()
-        try:
-            offset = int(raw_offset)
-        except ValueError:
-            return jsonify({"errors": ["offset must be an integer >= 0"]}), 400
-        if offset < 0:
-            return jsonify({"errors": ["offset must be an integer >= 0"]}), 400
+    limit, offset, paging_error = _parse_paging(request.args)
+    if paging_error is not None:
+        return jsonify(paging_error[0]), paging_error[1]
     rows = models.list_watches_filtered(
         current_app.db_conn,
         active=active,
