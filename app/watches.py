@@ -631,9 +631,19 @@ def list_alerts():
     ``price``) and ``order`` (``desc`` default, or ``asc``) control the
     ordering; invalid values are ``400``. Optional ``limit`` (default 50, max
     100) and ``offset`` (>=0) paginate the matching collection; response
-    includes ``alerts`` and ``total``. Optional ``include_dismissed`` (default false) includes soft-dismissed price-drop rows when true.
+    includes ``alerts`` and ``total``. Optional ``watch_id`` (integer) further
+    restricts ``type=price_drop`` rows to that watch; a non-integer value is
+    ``400``. Optional ``include_dismissed`` (default false) includes
+    soft-dismissed price-drop rows when true.
     """
     alert_type = (request.args.get("type") or "").strip() or "ending_soon"
+    watch_id = None
+    if "watch_id" in request.args:
+        raw_watch_id = (request.args.get("watch_id") or "").strip()
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return jsonify({"errors": ["watch_id must be an integer."]}), 400
     sort = (request.args.get("sort") or "created_at").strip().lower()
     order = (request.args.get("order") or "desc").strip().lower()
     if sort not in ("created_at", "price"):
@@ -660,6 +670,9 @@ def list_alerts():
     if alert_type == "price_drop":
         where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
         params: list[object] = []
+        if watch_id is not None:
+            where.append("watch_id = ?")
+            params.append(watch_id)
         if since:
             where.append("created_at >= ?")
             params.append(since)
