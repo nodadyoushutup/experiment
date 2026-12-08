@@ -1,8 +1,12 @@
 """Bidwatch data access models.
 
 Thin helper layer over ``app.db``: workspace/listing/snapshot/event/alert/
-outbox/usage queries plus the derived views the routes need (workspace value,
-value history). Timestamps are stored as UTC ISO-8601 strings.
+outbox/usage/watch queries plus the derived views the routes need (workspace
+value, value history). Timestamps are stored as UTC ISO-8601 strings.
+
+Webhook delivery of new watch alerts is best-effort and deliberately kept out
+of this layer: the alert rows inserted here (``insert_watch_alert``) are
+notified by the caller via ``app.notifier``.
 """
 
 from __future__ import annotations

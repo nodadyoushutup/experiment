@@ -1,6 +1,9 @@
 """DELETE /api/alerts/<id> dismisses a price-drop alert.
 
 Restoring a dismissed alert is covered by tests/test_alert_restore.py.
+
+Webhook notification for newly created alerts is covered by
+tests/test_notifier.py.
 """
 
 from __future__ import annotations
@@ -62,3 +65,16 @@ def test_patch_restores_dismissed_alert(client, monkeypatch):
     body = r.get_json()
     assert body["id"] == aid
     assert body["dismissed"] is False
+
+
+def test_dismiss_does_not_notify(client, monkeypatch):
+    """Only alert creation notifies; dismissing/restoring stays silent."""
+    import urllib.request
+
+    _wid, aid = _seed_price_drop(client, monkeypatch)
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: calls.append(a))
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://hooks.test/alerts")
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    assert client.patch(f"/api/alerts/{aid}", json={"dismissed": False}).status_code == 200
+    assert calls == []

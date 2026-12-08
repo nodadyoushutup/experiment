@@ -1,4 +1,7 @@
-"""GET /api/watches?currency= filter (EXPERIMENT-47)."""
+"""GET /api/watches?currency= filter (EXPERIMENT-47 / EXPERIMENT-55).
+
+Also asserts that listing watches never triggers the alert webhook notifier.
+"""
 
 from __future__ import annotations
 
@@ -44,3 +47,30 @@ def test_absent_currency_unchanged(client):
     assert _create(client, "https://ebay.test/eur2", "EUR").status_code == 201
     body = client.get("/api/watches?active=all").get_json()
     assert {row["currency"] for row in body} >= {"USD", "EUR"}
+
+
+def test_listing_does_not_trigger_webhook(client, monkeypatch):
+    """The alert notifier must fire only on alert creation, not on reads."""
+    import urllib.request
+
+    calls = []
+
+    def _record(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://hook.test/notify")
+    monkeypatch.setattr(urllib.request, "urlopen", _record)
+    assert client.get("/api/watches?active=all").status_code == 200
+    assert calls == []
+
+
+def test_currency_filtered_listing_does_not_trigger_webhook(client, monkeypatch):
+    """Filtering watches by currency is still a read; no webhook must fire."""
+    import urllib.request
+
+    calls = []
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://hook.test/notify")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: calls.append(a))
+    assert _create(client, "https://ebay.test/cur", "USD").status_code == 201
+    assert client.get("/api/watches?currency=USD").status_code == 200
+    assert calls == []

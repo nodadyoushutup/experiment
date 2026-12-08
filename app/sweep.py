@@ -44,6 +44,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 import app.models as models
+from app import notifier
 from app.db import utc_now_iso
 
 FetchResult = dict
@@ -242,6 +243,21 @@ def _field(row, name, default=None):
     except (IndexError, KeyError, TypeError):
         return default
     return default if value is None and default is not None else value
+
+
+# Invoked once per newly persisted alert row by the sweep alert-creation path.
+def _notify_new_alert(alert) -> None:
+    """Best-effort webhook for one newly created alert.
+
+    ``app.notifier.send_alert_webhook`` already logs and swallows every
+    delivery failure, so a missing or unreachable webhook never disturbs the
+    sweep; the call is made exactly once per alert row the pass persists, and
+    the notifier itself no-ops when no webhook URL is configured.
+    """
+    try:
+        notifier.send_alert_webhook(alert)
+    except Exception:  # pragma: no cover — notifier swallows; belt and braces
+        pass
 
 
 class _RowFetcherAdapter:
