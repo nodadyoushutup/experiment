@@ -27,6 +27,11 @@ route never depends on the marketplace being reachable.
 
 Both the bare and the trailing-slash form of each collection rule are
 registered, so clients never have to follow a redirect.
+
+Newly created price-drop alerts are also pushed to the optional
+``BIDWATCH_WEBHOOK_URL`` webhook through :mod:`app.notifier` (best-effort: a
+missing/blank URL skips the call and any transport failure is logged and
+ignored).
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from flask import Blueprint, current_app, jsonify, request
 import app.models as models
 from app.alerts import should_fire_ending_soon
 from app.db import utc_now_iso
-from app.sweep import make_fetcher
+from app.sweep import _notify_new_alert, make_fetcher
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +136,14 @@ def check_watches() -> dict:
             continue
         if should_fire_ending_soon(new_ends, now, lead):
             fired_at = utc_now_iso()
-            models.insert_watch_alert(
+            row = models.insert_watch_alert(
                 conn,
                 watch_id=watch["id"],
                 old_price=None,
                 new_price=(None if price_cents is None else price_cents / 100.0),
                 created_at=fired_at,
             )
+            _notify_new_alert(row)
             conn.execute(
                 "UPDATE watch SET ending_soon_notified_at = ? WHERE id = ?",
                 (fired_at, watch["id"]),
@@ -575,6 +581,7 @@ def check_watch(watch_id: int):
             new_price=price,
         )
         conn.commit()
+        _notify_new_alert(row)
         alert = _alert_json(row)
 
     return jsonify(
