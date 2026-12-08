@@ -623,6 +623,36 @@ def _parse_since_until():
     return since, until, None
 
 
+def _parse_alert_filters(default_type: str = "ending_soon"):
+    """Parse the shared alert list filters; return (filters, error_response).
+
+    ``filters`` carries ``type`` (default *default_type*), ``watch_id`` and the
+    ``since``/``until`` bounds, matching ``list_alerts`` semantics exactly
+    (``sort``/``order``/``limit``/``offset``/``include_dismissed`` are not
+    relevant to counting and stay out of the helper).
+    """
+    alert_type = (request.args.get("type") or "").strip() or default_type
+    watch_id = None
+    raw_watch_id = (request.args.get("watch_id") or "").strip()
+    if raw_watch_id:
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return None, (
+                jsonify({"errors": ["watch_id must be an integer"]}),
+                400,
+            )
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return None, range_err
+    return {
+        "type": alert_type,
+        "watch_id": watch_id,
+        "since": since,
+        "until": until,
+    }, None
+
+
 def _include_dismissed_arg() -> tuple[bool, tuple | None]:
     """Parse the optional ``include_dismissed`` query param.
 
@@ -740,6 +770,70 @@ def list_alerts():
         {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
     )
 
+
+
+def alert_summary(conn, filters: dict) -> dict:
+    """Count alerts matching *filters*, split by active/dismissed and type."""
+    alert_type = filters["type"]
+    if alert_type not in ("price_drop", "ending_soon"):
+        # Unknown type matches no rows: zeros, no error.
+        return {"total": 0, "active": 0, "dismissed": 0, "by_type": {}}
+
+    if alert_type == "price_drop":
+        table, type_key, stamp = "watch_alert", "price_drop", "created_at"
+    else:
+        table, type_key = "watch", "ending_soon"
+        stamp = "ending_soon_notified_at"
+
+    where: list[str] = []
+    params: list[object] = []
+    if table == "watch":
+        where.append("ending_soon_notified_at IS NOT NULL")
+    if filters["watch_id"] is not None:
+        where.append("watch_id = ?")
+        params.append(filters["watch_id"])
+    if filters["since"]:
+        where.append(f"{stamp} >= ?")
+        params.append(filters["since"])
+    if filters["until"]:
+        where.append(f"{stamp} <= ?")
+        params.append(filters["until"])
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+    if table == "watch":
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch{where_sql}", params
+        ).fetchone()[0]
+        active, dismissed = int(total), 0
+    else:
+        active = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert{where_sql}"
+            + (" AND " if where else " WHERE ")
+            + "dismissed_at IS NULL",
+            params,
+        ).fetchone()[0]
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert{where_sql}", params
+        ).fetchone()[0]
+        dismissed = int(total) - int(active)
+
+    by_type = {type_key: int(total)} if total else {type_key: 0}
+    return {
+        "total": int(total),
+        "active": int(active),
+        "dismissed": int(dismissed),
+        "by_type": by_type,
+    }
+
+
+@alerts_bp.get("/summary")
+@alerts_bp.get("/summary/")
+def get_alert_summary():
+    """Read-only alert counts (``GET /api/alerts/summary``)."""
+    filters, error = _parse_alert_filters()
+    if error is not None:
+        return error
+    return jsonify(alert_summary(current_app.db_conn, filters))
 
 
 @alerts_bp.delete("/<int:alert_id>")
