@@ -1,0 +1,9 @@
+id,watch_id,old_price,new_price,dismissed,created_at
+# checklist: /api/alerts/export.csv must return 400 for invalid filters (sort/order) exactly like list_alerts()
+# status: in progress — verify single export_alerts_csv view + filter validation (sort/type) returning 400
+# status: applying fix — add GET /api/alerts/export.csv to alerts_bp reusing filter parsing
+# status: implementing GET /api/alerts/export.csv in app/watches.py (shared filter parsing, 200 CSV / 400 errors)
+# status: verifying — export route present; triage: list_files path resolution + export tests
+# status: fixing tests — export.csv must 400 on invalid sort/order like list_alerts()
+# status: agent applying — confirm export route on disk, then run focused export/dismiss tests
+# status: triage — running targeted tests on export path with exit statuses

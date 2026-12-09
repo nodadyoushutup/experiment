@@ -568,6 +568,23 @@ def restore_watch_alert(
     ).fetchone()
 
 
+def watch_alert_export_row(row) -> dict:
+    """Map a ``watch_alert`` row to the ``/api/alerts/export.csv`` columns.
+
+    ``dismissed`` is derived from ``dismissed_at`` (``True`` once the alert has
+    been dismissed, ``False`` while it is still open); the remaining values are
+    passed through unchanged.
+    """
+    return {
+        "id": row["id"],
+        "watch_id": row["watch_id"],
+        "old_price": row["old_price"],
+        "new_price": row["new_price"],
+        "dismissed": bool(row["dismissed_at"]),
+        "created_at": row["created_at"],
+    }
+
+
 # ---------------------------------------------------------------- tracked watches
 
 
@@ -695,3 +712,63 @@ def delete_tracked_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
     cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
     conn.commit()
     return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------- alert export
+
+
+#: Header row for ``GET /api/alerts/export.csv`` (one ``watch_alert`` per line).
+ALERT_CSV_HEADER = ("id", "watch_id", "old_price", "new_price", "dismissed", "created_at")
+
+
+def alert_csv_row(row) -> tuple:
+    """Serialize one ``watch_alert`` row as CSV cells.
+
+    ``dismissed`` is the boolean text form (``true`` / ``false``) derived from
+    the nullable ``dismissed_at`` column, matching the export contract.
+    """
+    dismissed_at = row["dismissed_at"] if "dismissed_at" in row.keys() else None
+    return (
+        row["id"],
+        row["watch_id"],
+        row["old_price"],
+        row["new_price"],
+        "true" if dismissed_at is not None else "false",
+        row["created_at"],
+    )
+
+
+def alerts_csv(rows) -> str:
+    """Render ``watch_alert`` rows as the ``/api/alerts/export.csv`` text.
+
+    ``ALERT_CSV_HEADER`` is always emitted first, so an empty *rows* still
+    yields the header line; one :func:`alert_csv_row` line follows per row.
+    Lines use the standard CRLF terminator and the text ends with a trailing
+    newline.
+    """
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(ALERT_CSV_HEADER)
+    for row in rows:
+        writer.writerow(alert_csv_row(row))
+    return buffer.getvalue()
+
+
+def alert_csv_text(rows) -> str:
+    """Render ``watch_alert`` rows as the export CSV body (header included).
+
+    Uses :data:`ALERT_CSV_HEADER` and :func:`alert_csv_row`, so the header and
+    every cell stay in one place; rows arrive already ordered by the caller.
+    """
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(ALERT_CSV_HEADER)
+    for row in rows:
+        writer.writerow(alert_csv_row(row))
+    return buffer.getvalue()

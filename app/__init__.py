@@ -25,7 +25,10 @@ Wires everything the other modules expect (DESIGN.md §4 layout)::
 - Logger configured from ``BIDWATCH_LOG_LEVEL``; secret key from
   ``BIDWATCH_SECRET_KEY``; Jinja helpers (``cents_to_dollars``, ``period``)
   registered; 404 handled by a small rendered error page.
-- Routes: the ``bidwatch`` blueprint from ``app/routes.py``.
+- Routes: the ``bidwatch`` blueprint from ``app/routes.py``; the watch/alert
+  API blueprints from ``app/watches.py`` (including the read-only
+  ``GET /api/alerts/export.csv`` download, which reuses the
+  ``GET /api/alerts`` filters and streams an attached ``alerts.csv``).
 - Sweep autostart: the background sweep thread (``app/sweep.py``) is started
   only when ``BIDWATCH_SWEEP_AUTOSTART`` is true, so tests never spawn it; the
   handle is held on ``app.sweep_thread`` (``stop()`` shuts it down).

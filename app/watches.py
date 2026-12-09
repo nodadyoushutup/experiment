@@ -14,6 +14,9 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
 - ``GET    /api/alerts``                    — list persisted alerts (``?type=``)
+- ``GET    /api/alerts/export.csv``         — export matching alerts as CSV
+  (``?watch_id=``, ``?since=``, ``?until=``, ``?include_dismissed=`` reused
+  from the listing endpoint; a bad value is ``400`` with an ``errors`` list)
 - ``GET    /api/alerts/<alert_id>``         — one persisted alert (200 / 404)
 - ``PATCH  /api/alerts/<alert_id>``         — restore a dismissed alert with
   ``{"dismissed": false}`` (200 / 400 / 404)
@@ -36,6 +39,8 @@ ignored).
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import math
 
@@ -779,6 +784,85 @@ def list_alerts():
         {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
     )
 
+
+
+@alerts_bp.get("/export.csv")
+@alerts_bp.get("/export.csv/")
+def export_alerts_csv():
+    """Export the matching price-drop alerts as CSV, oldest first.
+
+    Reuses the ``GET /api/alerts`` filter parsing: the optional ``watch_id``,
+    ``since``, ``until`` and ``include_dismissed`` arguments behave exactly as
+    they do for the listing endpoint, and a bad value is ``400`` with an
+    ``errors`` list. The response is a ``text/csv`` attachment named
+    ``alerts.csv``; a filter that matches nothing still returns ``200`` with
+    just the header row.
+    """
+    watch_id = None
+    if "watch_id" in request.args:
+        raw_watch_id = (request.args.get("watch_id") or "").strip()
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return jsonify({"errors": ["watch_id must be an integer."]}), 400
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    order = (request.args.get("order") or "desc").strip().lower()
+    if sort not in ("created_at", "price"):
+        return jsonify({"errors": ["sort must be created_at or price"]}), 400
+    if order not in ("asc", "desc"):
+        return jsonify({"errors": ["order must be asc or desc"]}), 400
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return range_err
+    include_dismissed, dismissed_err = _include_dismissed_arg()
+    if dismissed_err is not None:
+        return dismissed_err
+
+    conn = current_app.db_conn
+    where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
+    params: list[object] = []
+    if watch_id is not None:
+        where.append("watch_id = ?")
+        params.append(watch_id)
+    if since:
+        where.append("created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("created_at <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where)
+    rows = conn.execute(
+        f"SELECT * FROM watch_alert WHERE {where_sql} "
+        "ORDER BY created_at ASC, id ASC",
+        params,
+    ).fetchall()
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    # Fixed header row: one data row per alert, oldest (created_at) first.
+    writer.writerow(
+        ["id", "watch_id", "old_price", "new_price", "dismissed", "created_at"]
+    )
+    for row in rows:
+        alert = _alert_json(row)
+        writer.writerow(
+            [
+                alert["id"],
+                alert["watch_id"],
+                "" if alert["old_price"] is None else alert["old_price"],
+                "" if alert["new_price"] is None else alert["new_price"],
+                "true" if alert["dismissed"] else "false",
+                alert["created_at"],
+            ]
+        )
+    return (
+        buffer.getvalue(),
+        200,
+        {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="alerts.csv"',
+        },
+    )
 
 
 def alert_summary(conn, filters: dict) -> dict:
