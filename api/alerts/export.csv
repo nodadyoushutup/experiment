@@ -7,3 +7,4 @@ id,watch_id,old_price,new_price,dismissed,created_at
 # status: fixing tests — export.csv must 400 on invalid sort/order like list_alerts()
 # status: agent applying — confirm export route on disk, then run focused export/dismiss tests
 # status: triage — running targeted tests on export path with exit statuses
+# status: applying — verifying export_alerts_csv on disk and shared filter validation (sort/order 400)

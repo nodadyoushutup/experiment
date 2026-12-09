@@ -1,0 +1,18 @@
+# Checklist — GET /api/alerts/export.csv (read-only CSV export)
+
+- [ ] Confirm `export_alerts_csv` view exists on the alerts blueprint with both
+      bare and trailing-slash rules, and cannot shadow `GET /api/alerts/<id>`
+      (`<int:alert_id>` converter never matches `export.csv`).
+- [ ] Confirm filter parsing is shared with `list_alerts()`: `watch_id`
+      (integer), `sort` (`created_at`/`price`), `order` (`asc`/`desc`),
+      `since`/`until` (ISO-8601, `since <= until`), `include_dismissed`.
+- [ ] Confirm every invalid filter returns `400` with `{"errors": [...]}`
+      exactly like `list_alerts()`.
+- [ ] Confirm CSV output: exact header
+      `id,watch_id,old_price,new_price,dismissed,created_at`, `dismissed`
+      as `true`/`false`, rows ordered `created_at ASC`, empty result still
+      `200` with header row only.
+- [ ] Confirm headers `Content-Type: text/csv; charset=utf-8` and
+      `Content-Disposition: attachment; filename="alerts.csv"`.
+- [ ] Confirm no schema or database changes are required.
+- [ ] Run the focused export/dismiss tests and fix any failures.

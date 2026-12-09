@@ -688,6 +688,54 @@ def _type_arg() -> str:
     return (request.args.get("type") or "").strip().lower() or "ending_soon"
 
 
+def _price_drop_filter_args() -> tuple[dict | None, tuple | None]:
+    """Parse the filter/sort query args shared by the alert read endpoints.
+
+    Used by both ``GET /api/alerts`` and ``GET /api/alerts/export.csv`` so the
+    two can never disagree about what a bad filter means. Returns
+    ``(filters, error_response)``; *filters* carries ``watch_id``, ``sort``,
+    ``order``, ``since``, ``until``, ``include_dismissed``, ``limit`` (``None``
+    when the parameter is absent, so each caller picks its own default) and
+    ``offset``. Any invalid value yields a ready-to-return ``(response, 400)``
+    tuple with an ``errors`` list instead of filters.
+    """
+    watch_id = None
+    if "watch_id" in request.args:
+        raw_watch_id = (request.args.get("watch_id") or "").strip()
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return None, (jsonify({"errors": ["watch_id must be an integer."]}), 400)
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    order = (request.args.get("order") or "desc").strip().lower()
+    if sort not in ("created_at", "price"):
+        return None, (jsonify({"errors": ["sort must be created_at or price"]}), 400)
+    if order not in ("asc", "desc"):
+        return None, (jsonify({"errors": ["order must be asc or desc"]}), 400)
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return None, range_err
+    limit, offset, paging_error = _parse_paging(request.args)
+    if paging_error is not None:
+        return None, (jsonify(paging_error[0]), paging_error[1])
+    include_dismissed, dismissed_err = _include_dismissed_arg()
+    if dismissed_err is not None:
+        return None, dismissed_err
+    return (
+        {
+            "watch_id": watch_id,
+            "sort": sort,
+            "order": order,
+            "since": since,
+            "until": until,
+            "include_dismissed": include_dismissed,
+            "limit": limit,
+            "offset": offset,
+        },
+        None,
+    )
+
+
 @alerts_bp.get("")
 @alerts_bp.get("/")
 def list_alerts():
@@ -705,30 +753,19 @@ def list_alerts():
     soft-dismissed price-drop rows when true.
     """
     alert_type = _type_arg()
-    watch_id = None
-    if "watch_id" in request.args:
-        raw_watch_id = (request.args.get("watch_id") or "").strip()
-        try:
-            watch_id = int(raw_watch_id)
-        except ValueError:
-            return jsonify({"errors": ["watch_id must be an integer."]}), 400
-    sort = (request.args.get("sort") or "created_at").strip().lower()
-    order = (request.args.get("order") or "desc").strip().lower()
-    if sort not in ("created_at", "price"):
-        return jsonify({"errors": ["sort must be created_at or price"]}), 400
-    if order not in ("asc", "desc"):
-        return jsonify({"errors": ["order must be asc or desc"]}), 400
-    since, until, range_err = _parse_since_until()
-    if range_err is not None:
-        return range_err
-    limit, offset, paging_error = _parse_paging(request.args)
-    if paging_error is not None:
-        return jsonify(paging_error[0]), paging_error[1]
+    filters, filter_err = _price_drop_filter_args()
+    if filter_err is not None:
+        return filter_err
+    watch_id = filters["watch_id"]
+    sort = filters["sort"]
+    order = filters["order"]
+    since = filters["since"]
+    until = filters["until"]
+    include_dismissed = filters["include_dismissed"]
+    offset = filters["offset"]
+    limit = filters["limit"]
     if limit is None:
         limit = 50
-    include_dismissed, dismissed_err = _include_dismissed_arg()
-    if dismissed_err is not None:
-        return dismissed_err
     conn = current_app.db_conn
     direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
@@ -798,25 +835,13 @@ def export_alerts_csv():
     ``alerts.csv``; a filter that matches nothing still returns ``200`` with
     just the header row.
     """
-    watch_id = None
-    if "watch_id" in request.args:
-        raw_watch_id = (request.args.get("watch_id") or "").strip()
-        try:
-            watch_id = int(raw_watch_id)
-        except ValueError:
-            return jsonify({"errors": ["watch_id must be an integer."]}), 400
-    sort = (request.args.get("sort") or "created_at").strip().lower()
-    order = (request.args.get("order") or "desc").strip().lower()
-    if sort not in ("created_at", "price"):
-        return jsonify({"errors": ["sort must be created_at or price"]}), 400
-    if order not in ("asc", "desc"):
-        return jsonify({"errors": ["order must be asc or desc"]}), 400
-    since, until, range_err = _parse_since_until()
-    if range_err is not None:
-        return range_err
-    include_dismissed, dismissed_err = _include_dismissed_arg()
-    if dismissed_err is not None:
-        return dismissed_err
+    filters, filter_err = _price_drop_filter_args()
+    if filter_err is not None:
+        return filter_err
+    watch_id = filters["watch_id"]
+    since = filters["since"]
+    until = filters["until"]
+    include_dismissed = filters["include_dismissed"]
 
     conn = current_app.db_conn
     where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
