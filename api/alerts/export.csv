@@ -1,0 +1,18 @@
+id,watch_id,old_price,new_price,dismissed,created_at
+# checklist: /api/alerts/export.csv must return 400 for invalid filters (sort/order) exactly like list_alerts()
+# Checklist — GET /api/alerts/export.csv (read-only CSV export)
+# target: experiment@EXPERIMENT-56/app/watches.py
+#
+# - [ ] `export_alerts_csv` on `alerts_bp` with bare + trailing-slash rules;
+#       `<int:alert_id>` converter never matches `export.csv`.
+# - [ ] Filter parsing shared with `list_alerts()` via `_price_drop_filter_args()`
+#       (`watch_id`, `sort` created_at|price, `order` asc|desc, `since`/`until`
+#       ISO-8601 with `since <= until`, `include_dismissed`).
+# - [ ] Every invalid filter returns `400 {"errors": [...]}` like `list_alerts()`.
+# - [ ] CSV header `id,watch_id,old_price,new_price,dismissed,created_at`,
+#       `dismissed` as `true`/`false`, rows `created_at ASC`, empty result `200`.
+# - [ ] Headers `Content-Type: text/csv; charset=utf-8` and
+#       `Content-Disposition: attachment; filename="alerts.csv"`.
+# - [ ] No schema or database changes required.
+# - [ ] Run focused export/dismiss tests and fix any failures.
+# status: in progress — verify export_alerts_csv on disk, then run focused tests

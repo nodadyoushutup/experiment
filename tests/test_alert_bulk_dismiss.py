@@ -1,18 +1,26 @@
-"""Tests for POST /api/alerts/dismiss (bulk dismiss) and alert listing behavior.
+"""Tests for POST /api/alerts/dismiss (bulk dismiss), listing, and CSV export.
+
+Also covers the read-only ``GET /api/alerts/export.csv`` CSV export route.
 
 Covers the bulk-dismiss route added to the alerts blueprint in app/watches.py:
 multi-id dismissal, idempotent re-posts, 400 validation failures, and the
 ``dismissed_at`` round-trip through ``GET /api/alerts`` (default excludes
 dismissed rows; ``include_dismissed=true`` shows their ``dismissed_at``).
+
+The trailing section covers the read-only ``GET /api/alerts/export.csv``
+route: header/row shape, ascending ``created_at`` ordering, the ``dismissed``
+column, ``watch_id`` filtering, 400 validation, and precedence over the
+``GET /api/alerts/<id>`` detail route.
+
+The export route must be reachable at exactly ``/api/alerts/export.csv``
+(i.e. registered on the already-mounted alerts blueprint with the ``/alerts``
+prefix), not under any additional prefix, and it must be declared exactly once
+(a duplicate rule/endpoint on the blueprint makes the whole app fail to build;
+a single view function may be registered for both the bare and trailing-slash
+path, but it must not be decorated twice with the same rule/endpoint pair).
 """
 
 from __future__ import annotations
-
-
-def _StubFetcher(price_cents):
-    from tests.test_watches import _StubFetcher as Stub
-
-    return Stub(price_cents=price_cents)
 
 
 def _seed(client, monkeypatch, n=1, price_cents=5000):
@@ -120,3 +128,172 @@ def test_dismissed_alert_hidden_by_default_shown_with_include_dismissed(client, 
     ).get_json()["alerts"]
     match = [a for a in included if a["id"] == aid]
     assert match and match[0]["dismissed_at"] and match[0]["dismissed"] is True
+
+
+# ---------------------------------------------------------------- export.csv
+# The route itself lives in app/watches.py and must be registered ahead of the
+# GET /api/alerts/<id> detail route so the literal "export.csv" path wins.
+# Invalid filters (including a bad ``sort``) must be rejected with the same
+# 400 + ``{"errors": [...]}`` JSON shape the listing endpoint uses.
+
+_CSV_HEADER = ["id", "watch_id", "old_price", "new_price", "dismissed", "created_at"]
+
+
+def _csv_rows(response):
+    """Parse a CSV response body into a list of string rows."""
+    import csv
+    import io
+
+    return list(csv.reader(io.StringIO(response.data.decode("utf-8"))))
+
+
+def test_export_csv_header_and_rows(client, monkeypatch):
+    ids = _seed(client, monkeypatch, n=2)
+    r = client.get("/api/alerts/export.csv?type=price_drop")
+    assert r.status_code == 200
+    assert r.headers["Content-Type"].startswith("text/csv; charset=utf-8")
+    assert r.headers["Content-Disposition"] == 'attachment; filename="alerts.csv"'
+    rows = _csv_rows(r)
+    assert rows[0] == _CSV_HEADER
+    assert sorted(int(row[0]) for row in rows[1:]) == sorted(ids)
+    assert all(row[4] == "false" for row in rows[1:])
+
+
+def test_export_csv_rows_ascending_created_at(client, monkeypatch):
+    _seed(client, monkeypatch, n=3)
+    rows = _csv_rows(client.get("/api/alerts/export.csv?type=price_drop"))
+    stamps = [row[5] for row in rows[1:]]
+    assert stamps == sorted(stamps)
+
+
+def test_export_csv_header_only_when_no_matches(client):
+    r = client.get("/api/alerts/export.csv?type=price_drop")
+    assert r.status_code == 200
+    assert r.headers["Content-Type"].startswith("text/csv; charset=utf-8")
+    assert r.headers["Content-Disposition"] == 'attachment; filename="alerts.csv"'
+    rows = _csv_rows(r)
+    assert rows == [_CSV_HEADER]
+
+
+def test_export_csv_unknown_type_header_only(client):
+    rows = _csv_rows(client.get("/api/alerts/export.csv?type=bogus"))
+    assert rows == [_CSV_HEADER]
+
+
+def test_export_csv_since_filter_excludes_older_rows(client, monkeypatch):
+    _seed(client, monkeypatch, n=1)
+    rows = _csv_rows(
+        client.get(
+            "/api/alerts/export.csv?type=price_drop&since=2999-01-01T00:00:00Z"
+        )
+    )
+    assert rows == [_CSV_HEADER]
+
+
+def test_export_csv_until_filter_excludes_newer_rows(client, monkeypatch):
+    _seed(client, monkeypatch, n=1)
+    rows = _csv_rows(
+        client.get(
+            "/api/alerts/export.csv?type=price_drop&until=2000-01-01T00:00:00Z"
+        )
+    )
+    assert rows == [_CSV_HEADER]
+
+
+def test_export_csv_include_dismissed_false_matches_default(client, monkeypatch):
+    (aid,) = _seed(client, monkeypatch, n=1)
+    assert client.post("/api/alerts/dismiss", json={"ids": [aid]}).status_code == 200
+    for value in ("false", "0"):
+        rows = _csv_rows(
+            client.get(
+                f"/api/alerts/export.csv?type=price_drop&include_dismissed={value}"
+            )
+        )
+        assert rows == [_CSV_HEADER], value
+
+
+def test_export_csv_dismissed_column_and_include_dismissed(client, monkeypatch):
+    (aid,) = _seed(client, monkeypatch, n=1)
+    assert client.post("/api/alerts/dismiss", json={"ids": [aid]}).status_code == 200
+
+    default = _csv_rows(client.get("/api/alerts/export.csv?type=price_drop"))
+    assert default == [_CSV_HEADER]
+
+    included = _csv_rows(
+        client.get("/api/alerts/export.csv?type=price_drop&include_dismissed=true")
+    )
+    assert len(included) == 2
+    assert included[1][0] == str(aid)
+    assert included[1][4] == "true"
+
+
+def test_export_csv_watch_id_filter(client, monkeypatch):
+    _seed(client, monkeypatch, n=2)
+    alerts = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
+    wid = alerts[0]["watch_id"]
+    rows = _csv_rows(
+        client.get(f"/api/alerts/export.csv?type=price_drop&watch_id={wid}")
+    )
+    assert len(rows) == 2
+    assert rows[1][0] == str(alerts[0]["id"])
+
+
+def test_export_csv_invalid_filters_400(client):
+    for query in (
+        "type=price_drop&watch_id=abc",
+        "type=price_drop&include_dismissed=maybe",
+        "type=price_drop&since=not-a-date",
+        "type=price_drop&sort=bogus",
+    ):
+        r = client.get(f"/api/alerts/export.csv?{query}")
+        assert r.status_code == 400, query
+        assert "errors" in r.get_json()
+        assert r.headers["Content-Type"].startswith("application/json")
+
+
+def test_export_csv_invalid_sort_400(client):
+    """Invalid ``sort``/``order`` reuse the list endpoint's validation."""
+    for query in (
+        "type=price_drop&sort=bogus",
+        "type=price_drop&order=sideways",
+    ):
+        r = client.get(f"/api/alerts/export.csv?{query}")
+        assert r.status_code == 400, query
+        assert "errors" in r.get_json()
+
+
+def test_export_csv_since_after_until_400(client):
+    r = client.get(
+        "/api/alerts/export.csv?type=price_drop"
+        "&since=2025-06-02T00:00:00Z&until=2025-06-01T00:00:00Z"
+    )
+    assert r.status_code == 400
+    assert "errors" in r.get_json()
+    assert r.headers["Content-Type"].startswith("application/json")
+
+
+def test_export_csv_does_not_shadow_detail_route(client):
+    assert client.get("/api/alerts/999999?type=price_drop").status_code == 404
+
+
+def test_export_csv_route_registered_once(client):
+    """Regression: the export route must be served by one view, and GET-only.
+
+    The literal ``/api/alerts/export.csv`` path must be registered on exactly
+    one rule, and every rule for that path (bare and trailing-slash form alike)
+    must map to the *same* endpoint function — a second, distinct view for the
+    export path would be a real duplicate registration.
+    """
+    rules = [
+        r
+        for r in client.application.url_map.iter_rules()
+        if r.rule == "/api/alerts/export.csv"
+    ]
+    assert len(rules) == 1
+    assert "GET" in rules[0].methods
+    endpoints = {
+        r.endpoint
+        for r in client.application.url_map.iter_rules()
+        if r.rule.rstrip("/") == "/api/alerts/export.csv"
+    }
+    assert len(endpoints) == 1
