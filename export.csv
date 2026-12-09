@@ -14,5 +14,5 @@
       `200` with header row only.
 - [ ] Confirm headers `Content-Type: text/csv; charset=utf-8` and
       `Content-Disposition: attachment; filename="alerts.csv"`.
-- [ ] Confirm no schema or database changes are required.
+- [x] Confirm no schema or database changes are required.
 - [ ] Run the focused export/dismiss tests and fix any failures.
