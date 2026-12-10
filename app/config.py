@@ -58,9 +58,13 @@ them in ``.env.example``):
 ``BIDWATCH_VALUE_HISTORY_DAYS``        ``30``  — window (days) for the value
                                         history chart on the workspace page.
 ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT``     ``5``  — webhook POST timeout, in
-                                        seconds. Parsed as a number; an empty
-                                        value (like the URL) means "unset" and
-                                        falls back to the ``5`` default.
+                                        seconds (:data:`DEFAULT_ALERT_WEBHOOK_TIMEOUT`
+                                        ``= 5.0``). Parsed leniently like
+                                        ``BIDWATCH_ENDING_SOON_MINUTES``: an empty
+                                        value (like the URL) means "unset", and an
+                                        unparseable or non-positive one logs a
+                                        single warning — both fall back to the
+                                        ``5.0`` default instead of raising.
 ``BIDWATCH_TEMPLATE_DIR``              package ``app/templates`` — Jinja search
                                         root (later stages may point it elsewhere).
 ``BIDWATCH_STATIC_DIR``                package ``app/static`` — static root.
@@ -153,6 +157,10 @@ logger = logging.getLogger(__name__)
 #: Ending-soon lead time (minutes) used when ``BIDWATCH_ENDING_SOON_MINUTES``
 #: is unset — and the value a malformed or negative one falls back to.
 DEFAULT_ENDING_SOON_MINUTES = 60
+
+#: Webhook POST timeout (seconds) used when ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT``
+#: is unset — and the value an unparseable/non-positive one falls back to.
+DEFAULT_ALERT_WEBHOOK_TIMEOUT = 5.0
 
 
 class ConfigError(RuntimeError):
@@ -331,6 +339,41 @@ def _ending_soon_minutes(env: dict, overrides: dict, name: str, default: int) ->
     return value
 
 
+def _alert_webhook_timeout(
+    env: dict, overrides: dict, name: str, default: float
+) -> float:
+    """Resolve the webhook POST timeout (seconds), falling back to *default*.
+
+    Like :func:`_ending_soon_minutes`, this reader is lenient by design: a
+    misconfigured webhook timeout must not fail app startup. An unset or empty
+    value means "unset" (webhook delivery disabled alongside an empty URL), and
+    a value that does not parse as a positive number falls back to *default*
+    with exactly one warning naming the variable and the fallback.
+    """
+    _, raw = _pick(env, overrides, name)
+    if raw is None or raw == "":
+        return default
+    value = None
+    if not isinstance(raw, bool):
+        if isinstance(raw, (int, float)):
+            value = float(raw)
+        else:
+            try:
+                value = float(str(raw).strip())
+            except (TypeError, ValueError):
+                value = None
+    if value is None or value <= 0:
+        logger.warning(
+            "%s%s=%r is not a positive number; using %s seconds",
+            ENV_PREFIX,
+            name,
+            raw,
+            default,
+        )
+        return default
+    return value
+
+
 def coerce_now(raw, *, name: str = "NOW"):
     """Normalize a ``BIDWATCH_NOW`` / ``NOW`` value into a clock override.
 
@@ -453,11 +496,12 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
         # already coerced the override; the env value is coerced here).
         "NOW": coerce_now(now_raw),
         "ALERT_WEBHOOK_URL": _str(env, overrides, "ALERT_WEBHOOK_URL", ""),
-        # Webhook POST timeout, in seconds. An empty value is treated as unset
-        # (falls back to the 5s default) just like an empty URL disables
+        # Webhook POST timeout, in seconds. Read leniently: an empty value is
+        # treated as unset and an unparseable/non-positive one is warned about,
+        # both falling back to the 5s default just like an empty URL disables
         # webhook delivery.
-        "ALERT_WEBHOOK_TIMEOUT": _float(
-            env, overrides, "ALERT_WEBHOOK_TIMEOUT", 5.0
+        "ALERT_WEBHOOK_TIMEOUT": _alert_webhook_timeout(
+            env, overrides, "ALERT_WEBHOOK_TIMEOUT", DEFAULT_ALERT_WEBHOOK_TIMEOUT
         ),
         "LOG_LEVEL": _str(env, overrides, "LOG_LEVEL", "info").lower(),
         "SWEEP_AUTOSTART": _bool(env, overrides, "SWEEP_AUTOSTART", False),

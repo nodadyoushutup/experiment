@@ -496,3 +496,88 @@ def fetch_rows(conn):
 def outbox(fetch_rows):
     """The local outbox (primary alert-delivery surface in tests)."""
     return lambda **_: fetch_rows("outbox")
+
+
+# ---------------------------------------------------------------------------
+# Webhook delivery (DESIGN.md §2)
+# ---------------------------------------------------------------------------
+# The alert-delivery seam POSTs to ``BIDWATCH_ALERT_WEBHOOK_URL`` through an
+# injectable ``httpx``-shaped client. These helpers keep that path fully
+# offline: :class:`WebhookClient` records every POST and replies with queued
+# status codes (an ``Exception`` in the queue is raised instead), and an unset
+# URL must never reach a client at all.
+class FakeWebhookResponse:
+    """Minimal ``httpx.Response`` stand-in: only ``status_code`` is read."""
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+
+
+class WebhookClient:
+    """Deterministic fake ``httpx.Client`` for webhook-delivery tests.
+
+    ``responses`` is a queue of status codes; each ``post`` pops the next one
+    (defaulting to ``200`` once the queue drains). An ``Exception`` instance in
+    the queue is raised instead of returned, so a dead host can be scripted.
+    Every call is recorded as ``{"url", "json", "timeout"}`` for assertions.
+    """
+
+    def __init__(self, responses=(200,)):
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    @property
+    def attempts(self) -> int:
+        return len(self.calls)
+
+    def post(self, url: str, *, json=None, timeout=None):
+        self.calls.append({"url": url, "json": json, "timeout": timeout})
+        response = self.responses.pop(0) if self.responses else 200
+        if isinstance(response, Exception):
+            raise response
+        return FakeWebhookResponse(int(response))
+
+
+@pytest.fixture
+def webhook_client():
+    """Factory building a :class:`WebhookClient` with queued status codes."""
+    return WebhookClient
+
+
+@pytest.fixture
+def webhook_url() -> str:
+    """A fixed, unreachable-looking webhook URL (tests never call it for real)."""
+    return "https://hooks.bidwatch.test/alerts"
+
+
+@pytest.fixture
+def patch_webhook_httpx(monkeypatch, webhook_client):
+    """Install a recording :class:`WebhookClient` as the app's webhook transport.
+
+    The delivery seam builds a production ``HttpxTransport`` (``app.alerts``)
+    that lazily creates a real ``httpx.Client``; this factory swaps that class
+    for one wired to a recording :class:`WebhookClient`, so every POST the
+    deliverer makes is captured and replied to from a queued script and the
+    network is never touched.
+
+    Usage::
+
+        client = patch_webhook_httpx([500, 200])
+        # ... drive the deliverer ...
+        assert client.attempts == 2
+    """
+
+    def _install(responses=(200,)):
+        import app.alerts as alerts_module
+
+        client = webhook_client(responses)
+        real_transport = alerts_module.HttpxTransport
+
+        def _transport(*args, **kwargs):
+            kwargs.setdefault("client", client)
+            return real_transport(*args, **kwargs)
+
+        monkeypatch.setattr(alerts_module, "HttpxTransport", _transport)
+        return client
+
+    return _install
