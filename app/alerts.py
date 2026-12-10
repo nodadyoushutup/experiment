@@ -114,6 +114,21 @@ def _as_utc(value: datetime) -> datetime:
 # ---------------------------------------------------------------- transports
 
 
+def _http_post(url: str, *, json: dict, timeout: float):
+    """POST *json* to *url* with the project's HTTP client; return the status code.
+
+    This module-level function is the single overridable HTTP seam: the
+    production transport calls it for every webhook POST, and tests monkeypatch
+    ``app.alerts._http_post`` to observe the URL/body/timeout (or to simulate a
+    status code) without touching the network. It is called with the configured
+    timeout on every attempt.
+    """
+    import httpx
+
+    response = httpx.post(url, json=json, timeout=timeout)
+    return response.status_code
+
+
 class RecordingTransport:
     """Test transport: records every POST body, always succeeds."""
 
@@ -144,9 +159,8 @@ class HttpxTransport:
     def post(self, url: str, payload: dict):
         client = self._client
         if client is None:
-            import httpx
-
-            client = self._client = httpx.Client(timeout=self.timeout)
+            # The overridable module seam does the real POST.
+            return _http_post(url, json=payload, timeout=self.timeout)
         resp = client.post(url, json=payload, timeout=self.timeout)
         return resp.status_code
 
@@ -376,21 +390,11 @@ class AlertDeliverer:
 
             # Webhook channel (best effort; failure still lands in outbox).
             webhook_url = self.config.get("ALERT_WEBHOOK_URL", "")
-            error = None
             if webhook_url:
                 webhook_payload = _webhook_payload(
                     event=event,
                     listing=listing_of.get(event["listing_id"]),
                     timestamp=now_iso,
-                    event_id=event["id"],
-                    kind=event["kind"],
-                    message=event["message"],
-                    listing_id=event["listing_id"],
-                    listing_title=payload["listing_title"],
-                    workspace_id=workspace_id,
-                    period=period,
-                    metered=metered,
-                    created_at=now_iso,
                 )
                 error = self._post_webhook(webhook_url, webhook_payload)
 
@@ -439,40 +443,48 @@ def _cents_to_dollars(cents) -> str | None:
     return f"${int(cents) / 100:,.2f}"
 
 
-def _webhook_payload(event, listing: dict | None, timestamp: str, **fields) -> dict:
+def _cents_to_number(cents):
+    """Convert *cents* to a JSON number of dollars (``None`` when unknown).
+
+    The webhook body carries prices as numbers, not formatted strings, so this
+    returns ``round(cents / 100, 2)`` (a ``float``) and preserves ``None``.
+    """
+    if cents is None:
+        return None
+    return round(int(cents) / 100, 2)
+
+
+def _webhook_payload(event, listing: dict | None, timestamp: str) -> dict:
     """The watch-alert JSON body POSTed to the webhook.
 
-    Required keys — ``watch_id``, ``title``, ``current_price``, ``threshold``,
-    ``timestamp`` — describe one watch hitting its alert condition:
+    The POST body carries *exactly* the watch-alert keys — ``watch_id``,
+    ``title``, ``current_price``, ``threshold`` and ``timestamp`` — describing
+    one watch hitting its alert condition:
 
     - ``watch_id``     — the watched listing's id (the watch this alert is for);
     - ``title``        — the listing title;
     - ``current_price``— the price that tripped the alert (``new_cents`` when the
-      event carries one, else the listing's latest price), in dollars;
+      event carries one, else the listing's latest price), in dollars, as a JSON
+      number;
     - ``threshold``    — the pre-drop price the alert is measured against
-      (``prev_cents``), in dollars, when the event records one;
+      (``prev_cents``), in dollars, as a JSON number (``None`` when the event
+      records none);
     - ``timestamp``    — the alert timestamp (the deliverer's clock, ISO-8601).
 
-    ``fields`` carries the outbox/event fields (``event_id``, ``kind``,
-    ``message``, ``listing_id``, ``listing_title``, ``workspace_id``,
-    ``period``, ``metered``, ``created_at``) so the POSTed body and the stored
-    outbox payload describe the same alert; the watch-alert keys win on clash.
+    The outbox/event fields stay local to the outbox row instead of leaking into
+    the POSTed body.
     """
     listing = listing or {}
     current_cents = event["new_cents"] if event["new_cents"] is not None else listing.get(
         "price_cents"
     )
-    body = dict(fields)
-    body.update(
-        {
-            "watch_id": event["listing_id"],
-            "title": listing.get("title", "") or "",
-            "current_price": _cents_to_dollars(current_cents),
-            "threshold": _cents_to_dollars(event["prev_cents"]),
-            "timestamp": timestamp,
-        }
-    )
-    return body
+    return {
+        "watch_id": event["listing_id"],
+        "title": listing.get("title", "") or "",
+        "current_price": _cents_to_number(current_cents),
+        "threshold": _cents_to_number(event["prev_cents"]),
+        "timestamp": timestamp,
+    }
 
 
 def _cents_from_price(unit_price: float) -> int:
