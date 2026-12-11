@@ -282,6 +282,30 @@ def test_unknown_tier_raises_config_error():
     assert "business" in message and "free" in message and "pro" in message
 
 
+def test_unknown_over_quota_raises_config_error():
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env={f"{ENV_PREFIX}OVER_QUOTA": "supress"})
+    message = str(excinfo.value)
+    assert f"{ENV_PREFIX}OVER_QUOTA" in message
+    assert "supress" in message
+    assert "meter" in message and "suppress" in message
+
+
+def test_unknown_over_quota_override_raises_config_error():
+    with pytest.raises(ConfigError):
+        load_config(env={}, overrides={"OVER_QUOTA": "drop"})
+
+
+@pytest.mark.parametrize("raw", ["meter", "suppress", "SUPPRESS", " Meter "])
+def test_valid_over_quota_loads_normalized(raw):
+    config = load_config(env={f"{ENV_PREFIX}OVER_QUOTA": raw})
+    assert config["OVER_QUOTA"] == raw.strip().lower()
+
+
+def test_over_quota_defaults_to_meter():
+    assert load_config(env={})["OVER_QUOTA"] == "meter"
+
+
 def test_config_error_is_a_runtime_error():
     assert issubclass(ConfigError, RuntimeError)
 
