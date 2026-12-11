@@ -30,15 +30,647 @@ alert per event (channels don't multiply the count).
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 
+from flask import Blueprint, current_app, jsonify, request
+
 from app.db import current_period
 from app.models import delivered_alerts_in_period
 
+#: The alert API blueprint (``/api/alerts``). The alert-only read/write
+#: endpoints live in this module; the watch-scoped routes stay on the watches
+#: blueprint in ``app/watches.py``.
+alerts_bp = Blueprint("watch_alerts", __name__, url_prefix="/api/alerts")
+
 logger = logging.getLogger(__name__)
+
+
+def _alert_json(row) -> dict:
+    """Serialize a ``watch_alert`` row."""
+    keys = row.keys()
+    dismissed_at = row["dismissed_at"] if "dismissed_at" in keys else None
+    return {
+        "id": row["id"],
+        "watch_id": row["watch_id"],
+        "old_price": row["old_price"],
+        "new_price": row["new_price"],
+        "created_at": row["created_at"],
+        "dismissed_at": dismissed_at,
+        "dismissed": dismissed_at is not None,
+    }
+
+
+def _item_name(watch) -> str:
+    """Human-readable label for *watch*: its URL's last non-empty segment.
+
+    The ``watch`` table stores no ``item_name`` column, so the label is derived
+    from the marketplace URL; when the URL carries no path segment at all the
+    URL string itself is the fallback.
+    """
+    url = watch["url"] or ""
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    segments = [segment for segment in path.split("/") if segment]
+    return segments[-1] if segments else url
+
+
+def _parse_paging(args) -> tuple[int | None, int, tuple | None]:
+    """Parse the shared ``limit``/``offset`` query params for list endpoints.
+
+    Returns ``(limit, offset, error)``: *limit* is ``None`` when the parameter
+    was absent (each caller decides its own default), *offset* defaults to
+    ``0``, and *error* is a ready-to-return ``(payload, status)`` tuple when a
+    value is not an integer in range — otherwise ``None``. ``limit`` must be
+    ``1..100`` and ``offset`` must be ``>= 0``.
+    """
+    limit: int | None = None
+    offset = 0
+    if "limit" in args:
+        raw_limit = (args.get("limit") or "").strip()
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            return None, 0, ({"errors": ["limit must be an integer 1..100"]}, 400)
+        if limit < 1 or limit > 100:
+            return None, 0, ({"errors": ["limit must be an integer 1..100"]}, 400)
+    if "offset" in args:
+        raw_offset = (args.get("offset") or "").strip()
+        try:
+            offset = int(raw_offset)
+        except ValueError:
+            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
+        if offset < 0:
+            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
+    return limit, offset, None
+
+
+def _ending_soon_alert_json(watch) -> dict:
+    """Shape a fired ending-soon alert for ``GET /api/alerts``."""
+    cents = watch["current_price_cents"] if "current_price_cents" in watch.keys() else None
+    return {
+        "watch_id": watch["id"],
+        "title": _item_name(watch),
+        "current_price": None if cents is None else cents / 100.0,
+        "ends_at": watch["ends_at"] if "ends_at" in watch.keys() else None,
+        "fired_at": watch["ending_soon_notified_at"],
+    }
+
+
+
+def _parse_since_until():
+    """Parse optional ``since``/``until`` ISO timestamps; return bounds or error.
+
+    Returns ``(since, until, error_response)``. Bounds are compared as strings
+    against ISO ``created_at`` / ``ending_soon_notified_at`` values.
+    """
+    since = (request.args.get("since") or "").strip() or None
+    until = (request.args.get("until") or "").strip() or None
+    for label, raw in (("since", since), ("until", until)):
+        if raw is None:
+            continue
+        # Minimal ISO-8601 sanity: must parse via fromisoformat after Z→+00:00.
+        try:
+            from datetime import datetime
+            # Query strings turn "+" into space; normalize before parse.
+            normalized = raw.replace(" ", "+").replace("Z", "+00:00")
+            datetime.fromisoformat(normalized)
+        except ValueError:
+            return None, None, (jsonify({"errors": [f"{label} must be an ISO-8601 timestamp"]}), 400)
+    if since and until and since > until:
+        return None, None, (jsonify({"errors": ["since must be <= until"]}), 400)
+    return since, until, None
+
+
+def _parse_alert_filters(default_type: str = "ending_soon"):
+    """Parse the shared alert list filters; return (filters, error_response).
+
+    ``filters`` carries ``type`` (default *default_type*), ``watch_id`` and the
+    ``since``/``until`` bounds, matching ``list_alerts`` semantics exactly
+    (``sort``/``order``/``limit``/``offset``/``include_dismissed`` are not
+    relevant to counting and stay out of the helper).
+    """
+    alert_type = (request.args.get("type") or "").strip() or default_type
+    watch_id = None
+    raw_watch_id = (request.args.get("watch_id") or "").strip()
+    if raw_watch_id:
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return None, (
+                jsonify({"errors": ["watch_id must be an integer"]}),
+                400,
+            )
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return None, range_err
+    return {
+        "type": alert_type,
+        "watch_id": watch_id,
+        "since": since,
+        "until": until,
+    }, None
+
+
+def _include_dismissed_arg() -> tuple[bool, tuple | None]:
+    """Parse the optional ``include_dismissed`` query param.
+
+    Returns ``(include_dismissed, error_response)``. Accepted spellings mirror
+    the other boolean args: absent/``0``/``false``/``no`` mean ``False`` and
+    ``1``/``true``/``yes`` mean ``True``; anything else is a ready-to-return
+    ``400`` error tuple.
+    """
+    raw = (request.args.get("include_dismissed") or "").strip().lower()
+    if raw in ("", "0", "false", "no"):
+        return False, None
+    if raw in ("1", "true", "yes"):
+        return True, None
+    return None, (jsonify({"errors": ["include_dismissed must be 1, 0, true, or false"]}), 400)
+
+
+def _type_arg() -> str:
+    """Read the optional ``type`` query param, defaulting to ``ending_soon``."""
+    return (request.args.get("type") or "").strip().lower() or "ending_soon"
+
+
+def _price_drop_filter_args() -> tuple[dict | None, tuple | None]:
+    """Parse the filter/sort query args shared by the alert read endpoints.
+
+    Used by both ``GET /api/alerts`` and ``GET /api/alerts/export.csv`` so the
+    two can never disagree about what a bad filter means. Returns
+    ``(filters, error_response)``; *filters* carries ``watch_id``, ``sort``,
+    ``order``, ``since``, ``until``, ``include_dismissed``, ``limit`` (``None``
+    when the parameter is absent, so each caller picks its own default) and
+    ``offset``. Any invalid value yields a ready-to-return ``(response, 400)``
+    tuple with an ``errors`` list instead of filters.
+    """
+    watch_id = None
+    if "watch_id" in request.args:
+        raw_watch_id = (request.args.get("watch_id") or "").strip()
+        try:
+            watch_id = int(raw_watch_id)
+        except ValueError:
+            return None, (jsonify({"errors": ["watch_id must be an integer."]}), 400)
+    sort = (request.args.get("sort") or "created_at").strip().lower()
+    order = (request.args.get("order") or "desc").strip().lower()
+    if sort not in ("created_at", "price"):
+        return None, (jsonify({"errors": ["sort must be created_at or price"]}), 400)
+    if order not in ("asc", "desc"):
+        return None, (jsonify({"errors": ["order must be asc or desc"]}), 400)
+    since, until, range_err = _parse_since_until()
+    if range_err is not None:
+        return None, range_err
+    limit, offset, paging_error = _parse_paging(request.args)
+    if paging_error is not None:
+        return None, (jsonify(paging_error[0]), paging_error[1])
+    include_dismissed, dismissed_err = _include_dismissed_arg()
+    if dismissed_err is not None:
+        return None, dismissed_err
+    return (
+        {
+            "watch_id": watch_id,
+            "sort": sort,
+            "order": order,
+            "since": since,
+            "until": until,
+            "include_dismissed": include_dismissed,
+            "limit": limit,
+            "offset": offset,
+        },
+        None,
+    )
+
+
+@alerts_bp.get("")
+@alerts_bp.get("/")
+def list_alerts():
+    """Return persisted alerts.
+
+    ``?type=`` (default / ``ending_soon``): ending-soon one-shot fires from
+    ``watch``. ``type=price_drop``: rows from ``watch_alert``. Unknown types
+    return an empty list. Optional ``sort`` (``created_at`` default, or
+    ``price``) and ``order`` (``desc`` default, or ``asc``) control the
+    ordering; invalid values are ``400``. Optional ``limit`` (default 50, max
+    100) and ``offset`` (>=0) paginate the matching collection; response
+    includes ``alerts`` and ``total``. Optional ``watch_id`` (integer) further
+    restricts ``type=price_drop`` rows to that watch; a non-integer value is
+    ``400``. Optional ``include_dismissed`` (default false) includes
+    soft-dismissed price-drop rows when true.
+    """
+    alert_type = _type_arg()
+    filters, filter_err = _price_drop_filter_args()
+    if filter_err is not None:
+        return filter_err
+    watch_id = filters["watch_id"]
+    sort = filters["sort"]
+    order = filters["order"]
+    since = filters["since"]
+    until = filters["until"]
+    include_dismissed = filters["include_dismissed"]
+    offset = filters["offset"]
+    limit = filters["limit"]
+    if limit is None:
+        limit = 50
+    conn = current_app.db_conn
+    direction = "ASC" if order == "asc" else "DESC"
+    if alert_type == "price_drop":
+        where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
+        params: list[object] = []
+        if watch_id is not None:
+            where.append("watch_id = ?")
+            params.append(watch_id)
+        if since:
+            where.append("created_at >= ?")
+            params.append(since)
+        if until:
+            where.append("created_at <= ?")
+            params.append(until)
+        where_sql = " AND ".join(where)
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert WHERE {where_sql}", params
+        ).fetchone()[0]
+        sort_column = "new_price" if sort == "price" else "created_at"
+        rows = conn.execute(
+            f"SELECT * FROM watch_alert WHERE {where_sql} "
+            f"ORDER BY {sort_column} {direction}, id {direction} "
+            "LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+        return jsonify({"alerts": [_alert_json(row) for row in rows], "total": int(total)})
+    if alert_type != "ending_soon":
+        return jsonify({"alerts": [], "total": 0})
+    where = ["ending_soon_notified_at IS NOT NULL"]
+    params = []
+    if watch_id is not None:
+        where.append("id = ?")
+        params.append(watch_id)
+    if since:
+        where.append("ending_soon_notified_at >= ?")
+        params.append(since)
+    if until:
+        where.append("ending_soon_notified_at <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where)
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM watch WHERE {where_sql}", params
+    ).fetchone()[0]
+    sort_column = (
+        "current_price_cents" if sort == "price" else "ending_soon_notified_at"
+    )
+    rows = conn.execute(
+        f"SELECT * FROM watch WHERE {where_sql} "
+        f"ORDER BY {sort_column} {direction}, id {direction} LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    return jsonify(
+        {"alerts": [_ending_soon_alert_json(row) for row in rows], "total": int(total)}
+    )
+
+
+
+@alerts_bp.get("/export.csv")
+@alerts_bp.get("/export.csv/")
+def export_alerts_csv():
+    """Export the matching price-drop alerts as CSV, oldest first.
+
+    Reuses the ``GET /api/alerts`` filter parsing: the optional ``watch_id``,
+    ``since``, ``until`` and ``include_dismissed`` arguments behave exactly as
+    they do for the listing endpoint, and a bad value is ``400`` with an
+    ``errors`` list. The response is a ``text/csv`` attachment named
+    ``alerts.csv``; a filter that matches nothing still returns ``200`` with
+    just the header row.
+    """
+    filters, filter_err = _price_drop_filter_args()
+    if filter_err is not None:
+        return filter_err
+    watch_id = filters["watch_id"]
+    since = filters["since"]
+    until = filters["until"]
+    include_dismissed = filters["include_dismissed"]
+
+    conn = current_app.db_conn
+    where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
+    params: list[object] = []
+    if watch_id is not None:
+        where.append("watch_id = ?")
+        params.append(watch_id)
+    if since:
+        where.append("created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("created_at <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where)
+    rows = conn.execute(
+        f"SELECT * FROM watch_alert WHERE {where_sql} "
+        "ORDER BY created_at ASC, id ASC",
+        params,
+    ).fetchall()
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    # Fixed header row: one data row per alert, oldest (created_at) first.
+    writer.writerow(
+        ["id", "watch_id", "old_price", "new_price", "dismissed", "created_at"]
+    )
+    for row in rows:
+        alert = _alert_json(row)
+        writer.writerow(
+            [
+                alert["id"],
+                alert["watch_id"],
+                "" if alert["old_price"] is None else alert["old_price"],
+                "" if alert["new_price"] is None else alert["new_price"],
+                "true" if alert["dismissed"] else "false",
+                alert["created_at"],
+            ]
+        )
+    return (
+        buffer.getvalue(),
+        200,
+        {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="alerts.csv"',
+        },
+    )
+
+
+def alert_summary(conn, filters: dict) -> dict:
+    """Count alerts matching *filters*, split by active/dismissed and type."""
+    alert_type = filters["type"]
+    if alert_type not in ("price_drop", "ending_soon"):
+        # Unknown type matches no rows: zeros, no error.
+        return {"total": 0, "active": 0, "dismissed": 0, "by_type": {}}
+
+    if alert_type == "price_drop":
+        table, type_key, stamp = "watch_alert", "price_drop", "created_at"
+    else:
+        table, type_key = "watch", "ending_soon"
+        stamp = "ending_soon_notified_at"
+
+    where: list[str] = []
+    params: list[object] = []
+    if table == "watch":
+        where.append("ending_soon_notified_at IS NOT NULL")
+    if filters["watch_id"] is not None:
+        where.append("watch_id = ?")
+        params.append(filters["watch_id"])
+    if filters["since"]:
+        where.append(f"{stamp} >= ?")
+        params.append(filters["since"])
+    if filters["until"]:
+        where.append(f"{stamp} <= ?")
+        params.append(filters["until"])
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+    if table == "watch":
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch{where_sql}", params
+        ).fetchone()[0]
+        active, dismissed = int(total), 0
+    else:
+        active = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert{where_sql}"
+            + (" AND " if where else " WHERE ")
+            + "dismissed_at IS NULL",
+            params,
+        ).fetchone()[0]
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM watch_alert{where_sql}", params
+        ).fetchone()[0]
+        dismissed = int(total) - int(active)
+
+    by_type = {type_key: int(total)} if total else {type_key: 0}
+    return {
+        "total": int(total),
+        "active": int(active),
+        "dismissed": int(dismissed),
+        "by_type": by_type,
+    }
+
+
+@alerts_bp.get("/summary")
+@alerts_bp.get("/summary/")
+def get_alert_summary():
+    """Read-only alert counts (``GET /api/alerts/summary``)."""
+    filters, error = _parse_alert_filters()
+    if error is not None:
+        return error
+    return jsonify(alert_summary(current_app.db_conn, filters))
+
+
+@alerts_bp.delete("/<int:alert_id>")
+@alerts_bp.delete("/<int:alert_id>/")
+def delete_alert(alert_id: int):
+    """Dismiss one price-drop alert (soft-delete via ``dismissed_at``).
+
+    Missing or already-dismissed ids return 404. Success returns 200 with the
+    updated alert JSON (``dismissed_at`` set).
+    """
+    from datetime import datetime, timezone
+
+    conn = current_app.db_conn
+    row = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ? AND dismissed_at IS NULL",
+        (alert_id,),
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": f"alert {alert_id} not found"}), 404
+    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    conn.execute(
+        "UPDATE watch_alert SET dismissed_at = ? WHERE id = ?",
+        (stamp, alert_id),
+    )
+    conn.commit()
+    updated = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    return jsonify(_alert_json(updated)), 200
+
+
+@alerts_bp.patch("/<int:alert_id>")
+@alerts_bp.patch("/<int:alert_id>/")
+def restore_alert(alert_id: int):
+    """Restore a dismissed price-drop alert (``PATCH /api/alerts/<id>``).
+
+    The JSON body must contain ``dismissed`` set to ``false``; the stored
+    ``dismissed_at`` is cleared and the updated alert is returned with
+    ``dismissed`` false. Unknown ids are ``404``; a missing / non-JSON body, a
+    missing ``dismissed`` key, or any value other than ``false`` is ``400``.
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON object body required"}), 400
+    if "dismissed" not in body:
+        return jsonify({"error": "dismissed is required"}), 400
+    if body.get("dismissed") is not False:
+        return jsonify({"error": "dismissed must be false"}), 400
+
+    conn = current_app.db_conn
+    row = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": f"alert {alert_id} not found"}), 404
+    conn.execute(
+        "UPDATE watch_alert SET dismissed_at = NULL WHERE id = ?",
+        (alert_id,),
+    )
+    conn.commit()
+    updated = conn.execute(
+        "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+    ).fetchone()
+    payload = _alert_json(updated)
+    payload["type"] = "price_drop"
+    return jsonify(payload), 200
+
+
+@alerts_bp.post("/dismiss")
+def dismiss_alerts():
+    """Bulk-dismiss price-drop alerts (soft-delete via ``dismissed_at``).
+
+    The JSON body is either a list of integer alert ids or a dict carrying the
+    list under ``ids``. Every id must be a real integer (``bool`` is rejected);
+    an empty selection, a non-object/list body, or a non-integer id is ``400``
+    with an ``errors`` list. Missing ids are reported rather than fatal and the
+    call is idempotent: only rows whose ``dismissed_at`` is still ``NULL`` are
+    updated, so re-posting already-dismissed ids dismisses nothing.
+    """
+    body = request.get_json(silent=True)
+    if isinstance(body, dict):
+        raw_ids = body.get("ids")
+    elif isinstance(body, list):
+        raw_ids = body
+    else:
+        return jsonify({"errors": ["JSON body must be a list of ids or an object with ids"]}), 400
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify({"errors": ["ids is required and must be a non-empty list"]}), 400
+    ids: list[int] = []
+    for value in raw_ids:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return jsonify({"errors": ["ids must be integers"]}), 400
+        if value not in ids:
+            ids.append(value)
+
+    conn = current_app.db_conn
+    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    dismissed: list[int] = []
+    missing: list[int] = []
+    for alert_id in ids:
+        row = conn.execute(
+            "SELECT * FROM watch_alert WHERE id = ? AND dismissed_at IS NULL",
+            (alert_id,),
+        ).fetchone()
+        if row is None:
+            missing.append(alert_id)
+            continue
+        conn.execute(
+            "UPDATE watch_alert SET dismissed_at = ? WHERE id = ?",
+            (stamp, alert_id),
+        )
+        dismissed.append(alert_id)
+    conn.commit()
+    return jsonify(
+        {"dismissed": len(dismissed), "ids": dismissed, "missing": missing}
+    ), 200
+
+
+@alerts_bp.post("/dismiss/")
+def dismiss_alerts_slash():
+    """Trailing-slash alias for ``POST /api/alerts/dismiss``."""
+    return dismiss_alerts()
+
+
+def _parse_alert_ids(body):
+    """Validate a bulk-alert body; return ``(ids, errors)``.
+
+    Requires a JSON object with an ``ids`` list of unique-able integers;
+    order is preserved, duplicates collapse.
+    """
+    if not isinstance(body, dict):
+        return [], ["JSON object body required"]
+    if "ids" not in body:
+        return [], ["ids is required"]
+    raw = body.get("ids")
+    if not isinstance(raw, list):
+        return [], ["ids must be a non-empty list of integers"]
+    if not raw:
+        return [], ["ids must be a non-empty list of integers"]
+    ids: list[int] = []
+    errors: list[str] = []
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, int):
+            errors.append("ids must contain only integers")
+            continue
+        if value not in ids:
+            ids.append(value)
+    return ids, errors
+
+
+@alerts_bp.post("/restore")
+@alerts_bp.post("/restore/")
+def restore_alerts():
+    """Restore several dismissed price-drop alerts at once.
+
+    The JSON body must hold a non-empty ``ids`` list of integers; a missing /
+    non-JSON body, an absent or empty list, or any non-integer entry is ``400``
+    with an ``errors`` list. Ids are deduped preserving first-seen order; each
+    unique id has its ``dismissed_at`` cleared and the response reports how
+    many rows changed (``restored``), the deduped ``ids``, and the ids that
+    matched nothing or were already active (``missing``).
+    """
+    body = request.get_json(silent=True)
+    ids, errors = _parse_alert_ids(body)
+    if errors:
+        return jsonify({"errors": errors}), 400
+
+    conn = current_app.db_conn
+    restored = 0
+    missing: list[int] = []
+    for alert_id in ids:
+        cursor = conn.execute(
+            "UPDATE watch_alert SET dismissed_at = NULL "
+            "WHERE id = ? AND dismissed_at IS NOT NULL",
+            (alert_id,),
+        )
+        if cursor.rowcount:
+            restored += int(cursor.rowcount)
+        else:
+            missing.append(alert_id)
+    conn.commit()
+    return jsonify({"restored": restored, "ids": ids, "missing": missing}), 200
+
+
+@alerts_bp.get("/<int:alert_id>")
+@alerts_bp.get("/<int:alert_id>/")
+def get_alert(alert_id: int):
+    """Return a single persisted alert by id (same shape as ``GET /api/alerts``).
+
+    ``?type=price_drop`` selects a ``watch_alert`` row serialized with
+    :func:`_alert_json`; anything else selects an ending-soon ``watch`` row
+    serialized with :func:`_ending_soon_alert_json`. A missing id is a ``404``
+    with ``{"error": "alert not found"}``.
+    """
+    conn = current_app.db_conn
+    alert_type = (request.args.get("type") or "").strip()
+    if alert_type == "price_drop":
+        row = conn.execute(
+            "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
+        ).fetchone()
+        if row is None:
+            return jsonify({"error": "alert not found"}), 404
+        return jsonify(_alert_json(row))
+    row = conn.execute(
+        "SELECT * FROM watch WHERE id = ? AND ending_soon_notified_at IS NOT NULL",
+        (alert_id,),
+    ).fetchone()
+    if row is None:
+        return jsonify({"error": "alert not found"}), 404
+    return jsonify(_ending_soon_alert_json(row))
+
 
 #: Webhook POST timeout used when the config does not name one (seconds). The
 #: resolved config always carries ``ALERT_WEBHOOK_TIMEOUT`` (default ``5``); this

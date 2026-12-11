@@ -266,3 +266,23 @@ Remove a persisted watch by id. Implemented on the watches blueprint
 | **404 Not Found** | No watch with that id. JSON body includes an `error` message. |
 
 Verification: `python -m pytest tests/test_watch_delete.py -v`.
+
+### Alert endpoints — implemented on the alerts blueprint (`app/alerts.py`)
+
+The `/api/alerts*` routes are implemented on the alerts blueprint in
+`app/alerts.py` (registered by the `create_app` factory), not on the watches
+blueprint in `app/watches.py`:
+
+| Route | Purpose |
+|-------|---------|
+| `GET /api/alerts` | List persisted alerts (`?type=`, filters, paging). |
+| `GET /api/alerts/export.csv` | Export matching alerts as CSV. |
+| `GET /api/alerts/summary` | Read-only alert counts. |
+| `POST /api/alerts/dismiss` | Bulk-dismiss alerts by id. |
+| `POST /api/alerts/restore` | Bulk restore dismissed alerts. |
+| `PATCH /api/alerts/<alert_id>` | Restore a dismissed alert. |
+| `GET /api/alerts/<alert_id>` | One persisted alert (200 / 404). |
+
+The watch-scoped routes stay on the watches blueprint in `app/watches.py`:
+`GET /api/watches/<watch_id>/alerts` (price-drop alerts for one watch) and
+`POST /api/watches/<watch_id>/check` (fetch the current price now).

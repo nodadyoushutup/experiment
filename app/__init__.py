@@ -25,10 +25,11 @@ Wires everything the other modules expect (DESIGN.md §4 layout)::
 - Logger configured from ``BIDWATCH_LOG_LEVEL``; secret key from
   ``BIDWATCH_SECRET_KEY``; Jinja helpers (``cents_to_dollars``, ``period``)
   registered; 404 handled by a small rendered error page.
-- Routes: the ``bidwatch`` blueprint from ``app/routes.py``; the watch/alert
-  API blueprints from ``app/watches.py`` — ``watches_bp`` is mounted at
-  ``/api/watches`` and ``alerts_bp`` at ``/api/alerts`` (no ``url_prefix`` is
-  passed here, so the prefixes live on the blueprint constructors). The
+- Routes: the ``bidwatch`` blueprint from ``app/routes.py``; the watch API
+  blueprint from ``app/watches.py`` — ``watches_bp`` is mounted at
+  ``/api/watches`` — and the alert blueprint from ``app/alerts.py`` —
+  ``alerts_bp`` at ``/api/alerts`` (no ``url_prefix`` is passed here, so the
+  prefixes live on the blueprint constructors). The
   alerts blueprint carries the read-only ``GET /api/alerts/export.csv``
   download: it reuses the ``GET /api/alerts`` filter parsing (``watch_id``,
   ``since``, ``until``, ``include_dismissed``, ``sort``/``order``), keeps the
@@ -82,7 +83,8 @@ from app.db import current_period, SCHEMA_SQL
 from app.models import init_watch_db
 from app.routes import bp as bidwatch_bp
 from app.sweep import start_sweep_thread
-from app.watches import alerts_bp, bp as watches_bp
+from app.watches import bp as watches_bp
+from app.alerts import alerts_bp
 
 _LOG_LEVELS = {
     "critical": logging.CRITICAL,
