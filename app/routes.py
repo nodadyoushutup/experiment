@@ -23,6 +23,7 @@ thread's passes.
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -79,7 +80,7 @@ def _parse_price(raw: str | None) -> int | None:
         value = float(raw)
     except ValueError:
         return None
-    if value < 0:
+    if not math.isfinite(value) or value < 0:
         return None
     return int(round(value * 100))
 
