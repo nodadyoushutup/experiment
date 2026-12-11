@@ -7,6 +7,15 @@
 
 <form method="get" action="{{ url_for('bidwatch.events') }}" class="filters">
   <label>
+    Kind
+    <select name="kind">
+      <option value="" {% if kind is none %}selected{% endif %}>All kinds</option>
+      <option value="price_drop" {% if kind == 'price_drop' %}selected{% endif %}>Price drops</option>
+      <option value="ending_soon" {% if kind == 'ending_soon' %}selected{% endif %}>Ending soon</option>
+      <option value="status_change" {% if kind == 'status_change' %}selected{% endif %}>Status changes</option>
+    </select>
+  </label>
+  <label>
     Limit
     <input type="number" name="limit" min="1" value="{{ events | length or 50 }}">
   </label>
