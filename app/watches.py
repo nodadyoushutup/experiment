@@ -506,6 +506,13 @@ def check_watch(watch_id: int):
             }
         )
 
+    conn.execute(
+        "UPDATE watch SET current_price_cents = ? WHERE id = ?",
+        (int(round(price * 100)), watch["id"]),
+    )
+    conn.commit()
+    watch = models.get_watch(conn, watch_id) or watch
+
     alert = None
     if price < target_price:
         row = models.insert_watch_alert(
