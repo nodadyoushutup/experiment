@@ -71,6 +71,12 @@ def value_history(
     return [(r["day"], r["total"]) for r in rows]
 
 
+def escape_like(text: str) -> str:
+    """Escape ``\\``, ``%`` and ``_`` so text matches literally in a LIKE
+    clause that uses ``ESCAPE '\\'``."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 # ---------------------------------------------------------------- listing
 
 
@@ -84,8 +90,11 @@ def list_listings(
     )
     params: list = [workspace_id]
     if search:
-        sql += " AND (title LIKE ? OR marketplace LIKE ? OR url LIKE ?)"
-        like = f"%{search}%"
+        sql += (
+            " AND (title LIKE ? ESCAPE '\\' OR marketplace LIKE ? ESCAPE '\\'"
+            " OR url LIKE ? ESCAPE '\\')"
+        )
+        like = f"%{escape_like(search)}%"
         params.extend([like, like, like])
     sql += " ORDER BY title COLLATE NOCASE ASC"
     return conn.execute(sql, params).fetchall()
@@ -474,8 +483,8 @@ def list_watches_filtered(
         clauses.append("active = ?")
         params.append(1 if active else 0)
     if needle:
-        clauses.append("LOWER(url) LIKE ?")
-        params.append(f"%{needle.casefold()}%")
+        clauses.append("LOWER(url) LIKE ? ESCAPE '\\'")
+        params.append(f"%{escape_like(needle.casefold())}%")
     if currency:
         clauses.append("LOWER(currency) = ?")
         params.append(currency.casefold())
