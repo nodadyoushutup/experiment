@@ -477,7 +477,7 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
             "ALERT_QUOTA_MONTHLY",
             limits["ALERT_QUOTA_MONTHLY"],
         ),
-        # Per-tier watch limits (see app.watches.check_watch_quota): how many
+        # Per-tier watch limits (enforced by app.watches._quota_refusal): how many
         # active watches a workspace may keep. Resolved once, at load time.
         "FREE_WATCH_LIMIT": _int(env, overrides, "FREE_WATCH_LIMIT", 5),
         "PRO_WATCH_LIMIT": _int(env, overrides, "PRO_WATCH_LIMIT", 50),

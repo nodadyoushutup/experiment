@@ -334,6 +334,29 @@ def watch_quota(conn, config: dict) -> dict:
     return {"used": used, "limit": limit, "remaining": remaining}
 
 
+def _quota_refusal(conn):
+    """Return a ``402`` response when the active-watch quota is exhausted.
+
+    Body: ``{error, tier, limit, current}``; ``None`` when there is room.
+    """
+    config = current_app.config.get("BIDWATCH", {}) or {}
+    quota = watch_quota(conn, config)
+    if quota["used"] < quota["limit"]:
+        return None
+    tier = str(config.get("TIER") or "pro").lower()
+    return (
+        jsonify(
+            {
+                "error": "watch limit reached for tier",
+                "tier": tier,
+                "limit": quota["limit"],
+                "current": quota["used"],
+            }
+        ),
+        402,
+    )
+
+
 @bp.get("/quota")
 @bp.get("/quota/")
 def get_watch_quota():
@@ -354,6 +377,10 @@ def create_watch():
         return jsonify({"errors": errors}), 400
 
     conn = current_app.db_conn
+    if fields.get("active", True):
+        refused = _quota_refusal(conn)
+        if refused is not None:
+            return refused
     watch = models.create_watch(conn, **fields)
     conn.commit()
     return jsonify(_watch_json(watch)), 201
@@ -438,6 +465,12 @@ def patch_watch(watch_id: int):
     if errors:
         return jsonify({"errors": errors}), 400
     conn = current_app.db_conn
+    if fields.get("active") is True:
+        existing = models.get_watch(conn, watch_id)
+        if existing is not None and not existing["active"]:
+            refused = _quota_refusal(conn)
+            if refused is not None:
+                return refused
     row = models.update_watch(conn, watch_id, **fields)
     if row is None:
         return jsonify({"error": f"watch {watch_id} not found"}), 404
