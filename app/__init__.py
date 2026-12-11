@@ -331,6 +331,18 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
     app.register_blueprint(watches_bp)
     app.register_blueprint(alerts_bp)
 
+    # -- health (EXPERIMENT-63) ------------------------------------------
+    @app.get("/api/health")
+    @app.get("/api/health/")
+    def health():
+        """Liveness probe: runs ``SELECT 1`` on the shared DB connection."""
+        try:
+            app.db_conn.execute("SELECT 1").fetchone()
+        except Exception:  # noqa: BLE001 - any DB failure means unhealthy
+            app.logger.exception("health check failed")
+            return jsonify({"status": "error"}), 503
+        return jsonify({"status": "ok", "tier": config.get("TIER")}), 200
+
     # -- 404 -------------------------------------------------------------
     @app.errorhandler(404)
     def not_found(_error):
