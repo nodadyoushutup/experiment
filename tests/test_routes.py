@@ -389,3 +389,109 @@ def test_unknown_path_renders_404_page(client):
     body = _body(response)
     assert "404" in body
     assert "text/html" in response.headers["Content-Type"]
+
+
+# -------------------------------------------------------- listing edit/update/delete
+
+
+def test_listing_edit_form_prefills_price(client, conn, workspace_id, insert_listing, now):
+    """``GET /listings/<id>/edit`` prefills every field, including the price.
+
+    The price input must show ``price_cents`` in whole units ("450.00"); the
+    edit path passes ``form`` with a ``"price"`` string (not ``"price_cents"``),
+    so the template must not fall through to a row key that does not exist.
+    """
+    listing_id = insert_listing(
+        title="Omega Seamaster", url="https://ebay.test/i/OMEGA", price_cents=45000
+    )
+    response = client.get(f"/listings/{listing_id}/edit")
+    assert response.status_code == 200
+    body = _body(response)
+    assert 'name="price"' in body
+    assert 'value="450.00"' in body
+    assert 'name="title"' in body
+    assert "Omega Seamaster" in body
+
+
+def test_listing_edit_unknown_id_is_404(client):
+    """``GET /listings/<id>/edit`` for a missing listing is a 404."""
+    response = client.get("/listings/99999/edit")
+    assert response.status_code == 404
+
+
+def test_listing_update_valid_redirects_to_detail(client, conn, workspace_id, insert_listing, now):
+    """``POST /listings/<id>`` persists the edits and redirects to the detail page."""
+    listing_id = insert_listing(
+        title="Old title", url="https://ebay.test/i/OLD", price_cents=10000
+    )
+    response = client.post(
+        f"/listings/{listing_id}",
+        data={
+            "title": "New title",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/NEW",
+            "price": "225.50",
+            "ends_at": "2025-06-20T18:00",
+            "notes": "Updated.",
+        },
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"/listings/{listing_id}"
+
+    row = models.get_listing(conn, listing_id)
+    assert row["title"] == "New title"
+    assert row["url"] == "https://ebay.test/i/NEW"
+    assert row["price_cents"] == 22550
+    assert row["notes"] == "Updated."
+
+    detail = client.get(f"/listings/{listing_id}")
+    assert detail.status_code == 200
+    assert "New title" in _body(detail)
+
+
+def test_listing_update_invalid_rerenders_form_with_errors(
+    client, conn, workspace_id, insert_listing, now
+):
+    """An invalid ``POST /listings/<id>`` re-renders the form without saving."""
+    listing_id = insert_listing(
+        title="Old title", url="https://ebay.test/i/OLD", price_cents=10000
+    )
+    response = client.post(
+        f"/listings/{listing_id}",
+        data={"title": "", "marketplace": "", "url": "not-a-url", "price": "abc"},
+    )
+    assert response.status_code == 200
+    body = _body(response)
+    assert "Title is required." in body
+    assert "Price must be a number" in body
+    # The stored listing is untouched.
+    row = models.get_listing(conn, listing_id)
+    assert row["title"] == "Old title"
+    assert row["price_cents"] == 10000
+
+
+def test_listing_update_unknown_id_is_404(client):
+    """``POST /listings/<id>`` for a missing listing is a 404."""
+    response = client.post(
+        "/listings/99999",
+        data={
+            "title": "Ghost",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/GHOST",
+            "price": "10.00",
+        },
+    )
+    assert response.status_code == 404
+
+
+def test_listing_delete_redirects_and_removes_listing(
+    client, conn, workspace_id, insert_listing, now
+):
+    """``POST /listings/<id>/delete`` removes the listing and redirects to the list."""
+    listing_id = insert_listing(
+        title="Doomed", url="https://ebay.test/i/DOOM", price_cents=5000
+    )
+    response = client.post(f"/listings/{listing_id}/delete")
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/listings"
+    assert models.get_listing(conn, listing_id) is None

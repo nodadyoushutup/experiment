@@ -38,7 +38,7 @@
   <label>
     Price
     <input type="text" name="price" required placeholder="45.00"
-           value="{{ form['price'] if form and form['price_cents'] is not none else (listing['price'] if editing else '') }}">
+           value="{{ form['price'] if form or not editing else '%.2f'|format((listing['price_cents'] or 0) / 100) }}">
   </label>
 
   <label>
