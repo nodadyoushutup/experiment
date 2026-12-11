@@ -12,7 +12,7 @@ class _StubFetcher:
 
 
 def test_price_drop_empty(client):
-    assert client.get("/api/alerts?type=price_drop").get_json() == []
+    assert client.get("/api/alerts?type=price_drop").get_json() == {"alerts": [], "total": 0}
 
 
 def test_price_drop_after_check(client, monkeypatch):
@@ -27,7 +27,9 @@ def test_price_drop_after_check(client, monkeypatch):
     )
     assert client.post(f"/api/watches/{watch_id}/check").status_code == 200
 
-    body = client.get("/api/alerts?type=price_drop").get_json()
+    payload = client.get("/api/alerts?type=price_drop").get_json()
+    assert payload["total"] == 1
+    body = payload["alerts"]
     assert len(body) == 1
     assert body[0]["watch_id"] == watch_id
     assert body[0]["old_price"] == 100
@@ -36,4 +38,4 @@ def test_price_drop_after_check(client, monkeypatch):
 
 
 def test_unknown_alert_type_empty(client):
-    assert client.get("/api/alerts?type=nope").get_json() == []
+    assert client.get("/api/alerts?type=nope").get_json() == {"alerts": [], "total": 0}

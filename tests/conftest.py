@@ -59,6 +59,11 @@ if str(REPO_ROOT) not in sys.path:
 _PREEXISTING_DB_PATH = os.environ.get("BIDWATCH_DB_PATH")
 _IMPORT_DB_PATH = Path(tempfile.mkdtemp(prefix="bidwatch-import-")) / "bidwatch-import.db"
 os.environ["BIDWATCH_DB_PATH"] = str(_IMPORT_DB_PATH)
+# The same import also builds the WSGI app, which would start the background
+# sweep thread when the host environment says ``BIDWATCH_SWEEP_AUTOSTART=true``
+# (and leak a ``bidwatch-sweep`` thread into every test). Force it off.
+_PREEXISTING_AUTOSTART = os.environ.get("BIDWATCH_SWEEP_AUTOSTART")
+os.environ["BIDWATCH_SWEEP_AUTOSTART"] = "false"
 
 from app import create_app as _create_app  # noqa: E402
 from app.config import load_config, tier_limits  # noqa: E402
@@ -69,6 +74,11 @@ if _PREEXISTING_DB_PATH is None:
     os.environ.pop("BIDWATCH_DB_PATH", None)
 else:  # pragma: no cover - depends on the invoking environment
     os.environ["BIDWATCH_DB_PATH"] = _PREEXISTING_DB_PATH
+
+if _PREEXISTING_AUTOSTART is None:
+    os.environ.pop("BIDWATCH_SWEEP_AUTOSTART", None)
+else:  # pragma: no cover - depends on the invoking environment
+    os.environ["BIDWATCH_SWEEP_AUTOSTART"] = _PREEXISTING_AUTOSTART
 
 #: Fixed clock used by every fixture (deterministic periods, due dates, events).
 FIXED_NOW = datetime(2025, 6, 15, 12, 0, 0, tzinfo=timezone.utc)

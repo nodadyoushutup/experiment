@@ -1022,6 +1022,7 @@ class AlertDeliverer:
 
             # Webhook channel (best effort; failure still lands in outbox).
             webhook_url = self.config.get("ALERT_WEBHOOK_URL", "")
+            error = None
             if webhook_url:
                 webhook_payload = _webhook_payload(
                     event=event,

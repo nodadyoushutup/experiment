@@ -355,22 +355,29 @@ def test_stubbed_webhook_transport_receives_the_alert_payload(
     sent = transport.sent[0]
     assert sent["url"] == WEBHOOK_URL
     payload = sent["payload"]
-    assert payload["event_id"] == event_id
-    assert payload["kind"] == "ending_soon"
-    assert payload["message"] == "Ending in 2 hours"
-    assert payload["listing_id"] == listing["id"]
-    assert payload["listing_title"] == listing["title"]
-    assert payload["workspace_id"] == workspace_id
-    assert payload["period"] == period
-    assert payload["metered"] is False
-    assert payload["created_at"] == now_iso
+    # The POST body is exactly the watch-alert contract (EXPERIMENT-58).
+    assert set(payload) == {"watch_id", "title", "current_price", "threshold", "timestamp"}
+    assert payload["watch_id"] == listing["id"]
+    assert payload["title"] == listing["title"]
+    assert payload["timestamp"] == now_iso
 
-    # The webhook does not replace the outbox: every delivered alert is stored.
+    # The webhook does not replace the outbox: every delivered alert is stored,
+    # and the outbox row keeps the full local event payload.
     alert = alert_rows(conn)[0]
     assert alert["channel"] == "webhook+outbox"
     rows = fetch_rows("outbox")
     assert len(rows) == 1
     assert rows[0]["alert_id"] == alert["id"] and rows[0]["status"] == "sent"
+    stored = json.loads(rows[0]["payload"])
+    assert stored["event_id"] == event_id
+    assert stored["kind"] == "ending_soon"
+    assert stored["message"] == "Ending in 2 hours"
+    assert stored["listing_id"] == listing["id"]
+    assert stored["listing_title"] == listing["title"]
+    assert stored["workspace_id"] == workspace_id
+    assert stored["period"] == period
+    assert stored["metered"] is False
+    assert stored["created_at"] == now_iso
 
 
 def test_no_webhook_configured_uses_the_recording_transport(conn, resolved_config, now):
@@ -411,10 +418,10 @@ def test_status_transport_5xx_then_ok_retries_exactly_once_and_succeeds(
     posted = transport.payloads[0]
     assert posted["watch_id"] == listings[0]["id"]
     assert posted["title"] == listings[0]["title"]
-    assert posted["current_price"] == "$380.00"  # the price that tripped the alert
-    assert posted["threshold"] == "$450.00"  # the pre-drop price
+    assert posted["current_price"] == 380.0  # the price that tripped the alert
+    assert posted["threshold"] == 450.0  # the pre-drop price
     assert posted["timestamp"] == now_iso
-    assert posted["event_id"] == event_id
+    assert "event_id" not in posted  # outbox/event fields stay local
 
     # The alert shipped: the retried 200 leaves the outbox row clean.
     assert alert_rows(conn)[0]["delivered"] == 1
@@ -669,5 +676,11 @@ def test_module_level_deliver_pending_wrapper_delivers_through_the_transport(
 
     assert result == summary(events=1, delivered=1)
     assert len(transport.sent) == 1
-    assert transport.sent[0]["payload"]["event_id"] == event_id
+    assert set(transport.sent[0]["payload"]) == {
+        "watch_id",
+        "title",
+        "current_price",
+        "threshold",
+        "timestamp",
+    }
     assert alert_rows(conn)[0]["event_id"] == event_id

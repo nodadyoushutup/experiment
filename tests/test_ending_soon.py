@@ -87,7 +87,7 @@ def test_check_watches_skips_null_ends_at(client, conn, monkeypatch, app):
 def test_get_api_alerts_ending_soon(client, conn, monkeypatch, app):
     empty = client.get("/api/alerts?type=ending_soon")
     assert empty.status_code == 200
-    assert empty.get_json() == []
+    assert empty.get_json() == {"alerts": [], "total": 0}
 
     created = _create(client, url="https://ebay.test/i/ALERT1")
     watch_id = created.get_json()["id"]
@@ -99,8 +99,9 @@ def test_get_api_alerts_ending_soon(client, conn, monkeypatch, app):
     resp = client.get("/api/alerts?type=ending_soon")
     assert resp.status_code == 200
     payload = resp.get_json()
-    assert len(payload) == 1
-    row = payload[0]
+    assert payload["total"] == 1
+    assert len(payload["alerts"]) == 1
+    row = payload["alerts"][0]
     assert row["watch_id"] == watch_id
     assert row["title"] == "ALERT1"
     assert row["current_price"] == 150.0

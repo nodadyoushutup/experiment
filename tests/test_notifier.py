@@ -13,9 +13,17 @@ import pytest
 
 from app.notifier import send_alert_webhook
 
-# The application package configures its own logger. Ensure records still
-# propagate to the root logger so pytest's ``caplog`` fixture can capture them.
-logging.getLogger("app").propagate = True
+
+@pytest.fixture(autouse=True)
+def _propagate_app_logs(monkeypatch):
+    """Let ``app.*`` records reach the root logger so ``caplog`` sees them.
+
+    ``create_app`` sets ``propagate = False`` on the ``app`` logger each time a
+    test builds an application, so this must be re-applied per test (not once
+    at import time) and is undone afterwards via ``monkeypatch``.
+    """
+    monkeypatch.setattr(logging.getLogger("app"), "propagate", True)
+    monkeypatch.setattr(logging.getLogger("app.notifier"), "disabled", False)
 
 
 class _FakeAlert:
