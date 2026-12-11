@@ -192,6 +192,28 @@ def validate_fetch_mode(mode: str) -> str:
     return mode
 
 
+#: Over-quota policies ``BIDWATCH_OVER_QUOTA`` accepts: ``meter`` delivers
+#: over-quota alerts (billed per unit), ``suppress`` drops them.
+OVER_QUOTA_MODES = ("meter", "suppress")
+
+
+def validate_over_quota(config: dict) -> dict:
+    """Normalize and validate ``OVER_QUOTA`` on *config*; return *config*.
+
+    A typo such as ``supress`` would otherwise silently behave as ``meter``,
+    so an unknown value raises :class:`ConfigError` at app-factory time.
+    """
+    raw = config.get("OVER_QUOTA", "meter")
+    mode = str(raw).strip().lower()
+    if mode not in OVER_QUOTA_MODES:
+        raise ConfigError(
+            f"{ENV_PREFIX}OVER_QUOTA={raw!r} is unknown "
+            f"(expected one of: {', '.join(OVER_QUOTA_MODES)})"
+        )
+    config["OVER_QUOTA"] = mode
+    return config
+
+
 def validate_fetch_config(config: dict) -> dict:
     """Validate the resolved fetch settings on *config*; return *config*.
 
@@ -536,4 +558,5 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
     config["TIER"] = tier
     # Fetch settings are validated here, at load (app-factory) time: an unknown
     # mode, or ``live`` without a URL/key, must not wait for the sweep loop.
+    validate_over_quota(config)
     return validate_fetch_config(config)
