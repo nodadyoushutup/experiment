@@ -153,10 +153,10 @@ def _parse_alert_filters(default_type: str = "ending_soon"):
     (``sort``/``order``/``limit``/``offset``/``include_dismissed`` are not
     relevant to counting and stay out of the helper).
     """
-    alert_type = (request.args.get("type") or "").strip() or default_type
+    alert_type = (request.args.get("type") or "").strip().lower() or default_type
     watch_id = None
-    raw_watch_id = (request.args.get("watch_id") or "").strip()
-    if raw_watch_id:
+    if "watch_id" in request.args:
+        raw_watch_id = (request.args.get("watch_id") or "").strip()
         try:
             watch_id = int(raw_watch_id)
         except ValueError:

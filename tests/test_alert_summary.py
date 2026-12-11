@@ -109,3 +109,17 @@ def test_summary_ending_soon_watch_id_filter(client):
     r = _summary(client, f"?type=ending_soon&watch_id={ids[1]}")
     assert r.status_code == 200
     assert r.get_json()["total"] == 0
+
+
+def test_summary_type_is_case_insensitive(client, monkeypatch):
+    _seed_price_drop(client, monkeypatch, 2)
+    upper = _summary(client, "?type=PRICE_DROP")
+    assert upper.status_code == 200
+    assert upper.get_json() == _summary(client, "?type=price_drop").get_json()
+    assert upper.get_json()["total"] == 2
+
+
+def test_summary_blank_watch_id_is_400(client):
+    r = _summary(client, "?watch_id=")
+    assert r.status_code == 400
+    assert "errors" in r.get_json()
