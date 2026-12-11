@@ -66,7 +66,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from flask import Flask, render_template
+from flask import Flask, jsonify, render_template, request
 
 from app.clock import configure_clock, iso as clock_iso, now as clock_now
 from app.clock import now_iso as clock_now_iso
@@ -335,7 +335,21 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
     @app.errorhandler(404)
     def not_found(_error):
         app.logger.debug("404: %s", _error)
+        if request.path.startswith("/api/") or request.path == "/api":
+            return jsonify({"error": "not found"}), 404
         return render_template("404.html"), 404
+
+    # -- 405 (JSON for the API, Flask default elsewhere) -----------------
+    @app.errorhandler(405)
+    def method_not_allowed(error):
+        if request.path.startswith("/api/") or request.path == "/api":
+            resp = jsonify({"error": "method not allowed"})
+            resp.status_code = 405
+            allow = getattr(error, "valid_methods", None)
+            if allow:
+                resp.headers["Allow"] = ", ".join(sorted(allow))
+            return resp
+        return error
 
     # -- sweep autostart (opt-in via BIDWATCH_SWEEP_AUTOSTART) -----------
     if config.get("SWEEP_AUTOSTART", False):
