@@ -370,11 +370,16 @@ def events():
         limit = max(int(limit_raw), 1)
     except ValueError:
         limit = 50
+    kind = request.args.get("kind", "").strip()
+    known_kinds = {"price_drop", "ending_soon", "status_change"}
+    if kind not in known_kinds:
+        kind = None
     return render_template(
         "events.html",
         page="events",
         workspace=ws,
-        events=models.workspace_events(conn, ws["id"], limit=limit),
+        events=models.workspace_events(conn, ws["id"], limit=limit, kind=kind),
+        kind=kind,
     )
 
 

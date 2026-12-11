@@ -239,12 +239,19 @@ def insert_event(
 
 
 def workspace_events(
-    conn: sqlite3.Connection, workspace_id: int, limit: int = 50
+    conn: sqlite3.Connection,
+    workspace_id: int,
+    limit: int = 50,
+    kind: str | None = None,
 ) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT * FROM event WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
-        (workspace_id, limit),
-    ).fetchall()
+    sql = "SELECT * FROM event WHERE workspace_id = ?"
+    params: list = [workspace_id]
+    if kind:
+        sql += " AND kind = ?"
+        params.append(kind)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(limit)
+    return conn.execute(sql, params).fetchall()
 
 
 def listing_events(
