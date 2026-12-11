@@ -112,6 +112,46 @@ and returns `200 {"status": "ok", "tier": "<app tier>"}`. If the database check
 fails it returns `503 {"status": "error"}`. Other methods get the JSON 405
 error.
 
+## API reference
+
+Every `/api` route the app registers. All routes also answer at a trailing-slash
+alias (e.g. `/api/watches/`). Bodies and errors are JSON; error
+bodies carry `error` (single message) or `errors` (list). Unknown `/api/*`
+paths return `404 {"error": "not found"}` and unsupported methods
+`405 {"error": "method not allowed"}`. Each entry is `METHOD path` — behavior —
+status codes.
+
+### Health
+
+- `GET /api/health` — liveness probe, see [Health check](#health-check). 200, 503.
+
+### Watches
+
+- `POST /api/watches` — create a watch (`url`, `target_price`, optional `currency`, `active`). 201, 400 (`errors`), 402 when an active watch would exceed the tier quota (`{error, tier, limit, current}`).
+- `GET /api/watches` — list watches; query params in [Watch list query params](#watch-list-query-params) plus `currency` (3-letter code). 200, 400.
+- `GET /api/watches/<watch_id>` — one watch. 200, 404.
+- `PATCH /api/watches/<watch_id>` — update `target_price`, `active` and/or `currency`. 200, 400, 402 (activating past the quota), 404.
+- `DELETE /api/watches/<watch_id>` — delete a watch. 204, 404.
+- `GET /api/watches/<watch_id>/alerts` — price-drop alerts for one watch, newest first. 200, 404.
+- `POST /api/watches/<watch_id>/check` — fetch the current price now, persist it, and create a price-drop alert only on a strict drop below `target_price`; response has `watch`, `price` and `alert` (null when none). 200, 404.
+- `POST /api/watches/check` — re-check every active watch now and report the triggered ones. 200.
+- `GET /api/watches/quota` — active-watch usage: `used`, `limit`, `remaining`. 200.
+- `GET /api/watches/summary` — aggregate watchlist totals (current and target value, counts). 200.
+
+### Alerts
+
+Alert list/read endpoints default to `type=ending_soon`; pass `type=price_drop`
+for persisted price-drop alerts. Dismissal is a soft delete (`dismissed_at`).
+
+- `GET /api/alerts` — list alerts. Query: `type`, `watch_id`, `sort` (`created_at`/`price`), `order`, `limit` (default 50, max 100), `offset`, `since`, `until`, `include_dismissed`. Returns `alerts` and `total`. 200, 400.
+- `GET /api/alerts/<alert_id>` — one alert (`?type=price_drop` selects a price-drop alert). 200, 404.
+- `DELETE /api/alerts/<alert_id>` — dismiss one price-drop alert. 200, 404 (missing or already dismissed).
+- `PATCH /api/alerts/<alert_id>` — restore a dismissed alert; body must be `{"dismissed": false}`. 200, 400, 404.
+- `POST /api/alerts/dismiss` — bulk-dismiss; body is a list of integer ids or `{"ids": [...]}`. Idempotent. 200, 400.
+- `POST /api/alerts/restore` — bulk-restore; body `{"ids": [...]}`; reports `restored`, `ids`, `missing`. 200, 400.
+- `GET /api/alerts/summary` — alert counts by active/dismissed and type; same filters as the list. 200, 400.
+- `GET /api/alerts/export.csv` — price-drop alerts as a `text/csv` attachment (`alerts.csv`), oldest first; accepts `watch_id`, `since`, `until`, `include_dismissed`. 200, 400.
+
 ## Deliverables
 
 The project is complete when the repo contains:
