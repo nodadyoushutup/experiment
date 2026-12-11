@@ -416,7 +416,9 @@ def alert_summary(conn, filters: dict) -> dict:
     if table == "watch":
         where.append("ending_soon_notified_at IS NOT NULL")
     if filters["watch_id"] is not None:
-        where.append("watch_id = ?")
+        # ``watch_alert`` rows reference ``watch_id``; the ``watch`` table's
+        # own key column is ``id``.
+        where.append("id = ?" if table == "watch" else "watch_id = ?")
         params.append(filters["watch_id"])
     if filters["since"]:
         where.append(f"{stamp} >= ?")
