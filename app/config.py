@@ -99,6 +99,7 @@ follow it.
 from __future__ import annotations
 
 import logging
+import math
 import os
 
 from datetime import date, datetime
@@ -288,32 +289,67 @@ def _str(env: dict, overrides: dict, name: str, default: str) -> str:
     return str(raw)
 
 
-def _int(env: dict, overrides: dict, name: str, default: int) -> int:
+def _int(
+    env: dict,
+    overrides: dict,
+    name: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    """Read an integer setting; optional inclusive bounds raise ConfigError."""
     _, raw = _pick(env, overrides, name)
     if raw is None or raw == "":
         return default
     if isinstance(raw, bool):  # ``True`` is an ``int``; reject it explicitly
         raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid integer")
     if isinstance(raw, int):
-        return raw
-    try:
-        return int(str(raw).strip())
-    except (TypeError, ValueError):
-        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid integer")
+        value = raw
+    else:
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid integer")
+    if (minimum is not None and value < minimum) or (
+        maximum is not None and value > maximum
+    ):
+        if minimum is not None and maximum is not None:
+            allowed = f"between {minimum} and {maximum}"
+        elif minimum is not None:
+            allowed = f"at least {minimum}"
+        else:
+            allowed = f"at most {maximum}"
+        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} must be {allowed}")
+    return value
 
 
-def _float(env: dict, overrides: dict, name: str, default: float) -> float:
+def _float(
+    env: dict,
+    overrides: dict,
+    name: str,
+    default: float,
+    *,
+    positive: bool = False,
+) -> float:
+    """Read a float setting; ``positive=True`` demands a finite value > 0."""
     _, raw = _pick(env, overrides, name)
     if raw is None or raw == "":
         return default
     if isinstance(raw, bool):
         raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid number")
     if isinstance(raw, (int, float)):
-        return float(raw)
-    try:
-        return float(str(raw).strip())
-    except (TypeError, ValueError):
-        raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid number")
+        value = float(raw)
+    else:
+        try:
+            value = float(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ConfigError(f"{ENV_PREFIX}{name}={raw!r} is not a valid number")
+    if positive and not (math.isfinite(value) and value > 0):
+        raise ConfigError(
+            f"{ENV_PREFIX}{name}={raw!r} must be a finite number greater than 0"
+        )
+    return value
 
 
 def _bool(env: dict, overrides: dict, name: str, default: bool) -> bool:
@@ -483,26 +519,30 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
 
     config = {
         "SECRET_KEY": _str(env, overrides, "SECRET_KEY", "dev-secret"),
-        "PORT": _int(env, overrides, "PORT", 8080),
+        "PORT": _int(env, overrides, "PORT", 8080, minimum=1, maximum=65535),
         "DB_PATH": _str(env, overrides, "DB_PATH", "/data/bidwatch.db"),
         "TIER": tier,
-        "LISTING_LIMIT": _int(env, overrides, "LISTING_LIMIT", limits["LISTING_LIMIT"]),
+        "LISTING_LIMIT": _int(
+            env, overrides, "LISTING_LIMIT", limits["LISTING_LIMIT"], minimum=0
+        ),
         "SWEEP_INTERVAL_SECONDS": _int(
             env,
             overrides,
             "SWEEP_INTERVAL_SECONDS",
             limits["SWEEP_INTERVAL_SECONDS"],
+            minimum=1,
         ),
         "ALERT_QUOTA_MONTHLY": _int(
             env,
             overrides,
             "ALERT_QUOTA_MONTHLY",
             limits["ALERT_QUOTA_MONTHLY"],
+            minimum=0,
         ),
         # Per-tier watch limits (enforced by app.watches._quota_refusal): how many
         # active watches a workspace may keep. Resolved once, at load time.
-        "FREE_WATCH_LIMIT": _int(env, overrides, "FREE_WATCH_LIMIT", 5),
-        "PRO_WATCH_LIMIT": _int(env, overrides, "PRO_WATCH_LIMIT", 50),
+        "FREE_WATCH_LIMIT": _int(env, overrides, "FREE_WATCH_LIMIT", 5, minimum=0),
+        "PRO_WATCH_LIMIT": _int(env, overrides, "PRO_WATCH_LIMIT", 50, minimum=0),
         "ALERT_UNIT_PRICE": _float(env, overrides, "ALERT_UNIT_PRICE", 0.005),
         "FETCH_MODE": _str(env, overrides, "FETCH_MODE", "seeded").lower(),
         "FETCH_SEED": _int(env, overrides, "FETCH_SEED", 42),
@@ -511,7 +551,7 @@ def load_config(env: dict | None = None, overrides: dict | None = None) -> dict:
         "MARKETPLACE_API_URL": _str(env, overrides, "MARKETPLACE_API_URL", ""),
         "MARKETPLACE_API_KEY": _str(env, overrides, "MARKETPLACE_API_KEY", ""),
         "FETCH_TIMEOUT": _float(
-            env, overrides, "FETCH_TIMEOUT", DEFAULT_FETCH_TIMEOUT
+            env, overrides, "FETCH_TIMEOUT", DEFAULT_FETCH_TIMEOUT, positive=True
         ),
         # Injectable-clock seam: None => wall clock. ``BIDWATCH_NOW`` is the
         # env half; a ``{"NOW": ...}`` override beats it (normalize_overrides
