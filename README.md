@@ -104,6 +104,14 @@ alert still lands in the local outbox.
 - `limit` — optional page size `1..100`
 - `offset` — optional skip count `>= 0` (with `limit`)
 
+## Health check
+
+`GET /api/health` (alias `/api/health/`) is a liveness probe for container
+healthchecks and uptime monitors. It runs `SELECT 1` against the app database
+and returns `200 {"status": "ok", "tier": "<app tier>"}`. If the database check
+fails it returns `503 {"status": "error"}`. Other methods get the JSON 405
+error.
+
 ## Deliverables
 
 The project is complete when the repo contains:
