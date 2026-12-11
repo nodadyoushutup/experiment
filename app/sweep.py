@@ -518,7 +518,13 @@ class SweepWorker:
             ends_dt = parse_iso(new_ends)
             if ends_dt is not None:
                 hours_left = (ends_dt - now_dt).total_seconds() / 3600.0
-                if 0 <= hours_left <= self.window_hours:
+                window_start = iso(ends_dt - timedelta(hours=self.window_hours))
+                already = self.conn.execute(
+                    "SELECT 1 FROM event WHERE listing_id = ? AND kind = 'ending_soon'"
+                    " AND created_at >= ? LIMIT 1",
+                    (listing_id, window_start),
+                ).fetchone()
+                if 0 <= hours_left <= self.window_hours and already is None:
                     models.insert_event(
                         self.conn,
                         workspace_id=workspace_id,
