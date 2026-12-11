@@ -145,6 +145,47 @@ def _parse_since_until():
     return since, until, None
 
 
+def _price_drop_query(filters: dict, params: list[object]) -> tuple[list[dict], int]:
+    """Run a filtered ``watch_alert`` query; return ``(alerts, total)``.
+
+    *filters* is the dict produced by :func:`_price_drop_filter_args` (its
+    ``watch_id`` key is optional and may be ``None`` when the endpoint scopes
+    the query another way). ``params`` is prepended before the filter values
+    so callers can add their own leading predicates (``params + [...]``).
+    ``include_dismissed`` decides whether soft-dismissed rows are included.
+
+    Shared by ``GET /api/alerts`` and ``GET /api/watches/<id>/alerts`` so the
+    two cannot disagree about filter semantics, sort direction, or pagination.
+    """
+    conn = current_app.db_conn
+    where = ["1=1"] if filters["include_dismissed"] else ["dismissed_at IS NULL"]
+    where_params: list[object] = []
+    if filters["watch_id"] is not None:
+        where.append("watch_id = ?")
+        where_params.append(filters["watch_id"])
+    if filters["since"]:
+        where.append("created_at >= ?")
+        where_params.append(filters["since"])
+    if filters["until"]:
+        where.append("created_at <= ?")
+        where_params.append(filters["until"])
+    where_sql = " AND ".join(where)
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM watch_alert WHERE {where_sql}",
+        [*params, *where_params],
+    ).fetchone()[0]
+    sort_column = "new_price" if filters["sort"] == "price" else "created_at"
+    direction = "ASC" if filters["order"] == "asc" else "DESC"
+    limit = filters["limit"] if filters["limit"] is not None else 50
+    rows = conn.execute(
+        f"SELECT * FROM watch_alert WHERE {where_sql} "
+        f"ORDER BY {sort_column} {direction}, id {direction} "
+        "LIMIT ? OFFSET ?",
+        [*params, *where_params, limit, filters["offset"]],
+    ).fetchall()
+    return [_alert_json(row) for row in rows], int(total)
+
+
 def _parse_alert_filters(default_type: str = "ending_soon"):
     """Parse the shared alert list filters; return (filters, error_response).
 
@@ -265,43 +306,21 @@ def list_alerts():
     if filter_err is not None:
         return filter_err
     watch_id = filters["watch_id"]
-    sort = filters["sort"]
-    order = filters["order"]
-    since = filters["since"]
-    until = filters["until"]
-    include_dismissed = filters["include_dismissed"]
-    offset = filters["offset"]
     limit = filters["limit"]
     if limit is None:
         limit = 50
-    conn = current_app.db_conn
-    direction = "ASC" if order == "asc" else "DESC"
     if alert_type == "price_drop":
-        where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
-        params: list[object] = []
-        if watch_id is not None:
-            where.append("watch_id = ?")
-            params.append(watch_id)
-        if since:
-            where.append("created_at >= ?")
-            params.append(since)
-        if until:
-            where.append("created_at <= ?")
-            params.append(until)
-        where_sql = " AND ".join(where)
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM watch_alert WHERE {where_sql}", params
-        ).fetchone()[0]
-        sort_column = "new_price" if sort == "price" else "created_at"
-        rows = conn.execute(
-            f"SELECT * FROM watch_alert WHERE {where_sql} "
-            f"ORDER BY {sort_column} {direction}, id {direction} "
-            "LIMIT ? OFFSET ?",
-            [*params, limit, offset],
-        ).fetchall()
-        return jsonify({"alerts": [_alert_json(row) for row in rows], "total": int(total)})
+        alerts, total = _price_drop_query(filters, [])
+        return jsonify({"alerts": alerts, "total": total})
     if alert_type != "ending_soon":
         return jsonify({"alerts": [], "total": 0})
+    since = filters["since"]
+    until = filters["until"]
+    sort = filters["sort"]
+    order = filters["order"]
+    offset = filters["offset"]
+    direction = "ASC" if order == "asc" else "DESC"
+    conn = current_app.db_conn
     where = ["ending_soon_notified_at IS NOT NULL"]
     params = []
     if watch_id is not None:

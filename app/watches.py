@@ -11,6 +11,8 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``PATCH  /api/watches/<watch_id>``       — update target_price/active/currency (200 / 400 / 404)
 - ``DELETE /api/watches/<watch_id>``       — delete (204 / 404)
 - ``GET    /api/watches/<watch_id>/alerts`` — price-drop alerts for one watch
+  (``?sort=``, ``?order=``, ``?since=``, ``?until=``, ``?include_dismissed=``,
+  ``?limit=``, ``?offset=`` — same filter contract as ``GET /api/alerts``)
 - ``POST   /api/watches/<watch_id>/check`` — fetch the current price now and
   record an alert only when it is *strictly* below the watch's target
 
@@ -37,7 +39,14 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 
 import app.models as models
-from app.alerts import _alert_json, _item_name, _parse_paging, should_fire_ending_soon
+from app.alerts import (
+    _alert_json,
+    _item_name,
+    _parse_paging,
+    _price_drop_filter_args,
+    _price_drop_query,
+    should_fire_ending_soon,
+)
 from app.db import utc_now_iso
 from app.sweep import _notify_new_alert, make_fetcher
 
@@ -492,17 +501,27 @@ def delete_watch(watch_id: int):
 @bp.route("/<int:watch_id>/alerts", methods=["GET"])
 @bp.route("/<int:watch_id>/alerts/", methods=["GET"])
 def list_watch_alerts(watch_id: int):
-    """Price-drop alerts for one watch (newest first), or 404 if missing."""
+    """Price-drop alerts for one watch, or 404 if the watch is missing.
+
+    Shares the ``GET /api/alerts`` filter contract through
+    :func:`app.alerts._price_drop_query` (the ``watch_id`` filter is fixed to
+    this watch): optional ``sort`` (``created_at`` default, or ``price``),
+    ``order`` (``desc`` default, or ``asc``), ``since``/``until`` ISO bounds on
+    ``created_at``, ``include_dismissed`` (default false) to include
+    soft-dismissed rows, and ``limit`` (default 50, max 100) / ``offset``
+    pagination. Invalid values are ``400`` with an ``errors`` list. The
+    response is ``{"alerts": [...], "total": N}`` where ``total`` counts every
+    row matching the filter before pagination.
+    """
     conn = current_app.db_conn
     if models.get_watch(conn, watch_id) is None:
         return jsonify({"error": f"watch {watch_id} not found"}), 404
-    rows = conn.execute(
-        "SELECT * FROM watch_alert WHERE watch_id = ? "
-        "AND dismissed_at IS NULL "
-        "ORDER BY created_at DESC, id DESC",
-        (watch_id,),
-    ).fetchall()
-    return jsonify([_alert_json(row) for row in rows])
+    filters, filter_err = _price_drop_filter_args()
+    if filter_err is not None:
+        return filter_err
+    filters["watch_id"] = watch_id
+    alerts, total = _price_drop_query(filters, [])
+    return jsonify({"alerts": alerts, "total": total})
 
 
 @bp.route("/<int:watch_id>/check", methods=["POST"])

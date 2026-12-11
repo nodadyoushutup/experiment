@@ -53,7 +53,7 @@ def test_dismissed_hidden_from_lists(client, monkeypatch):
     assert client.delete(f"/api/alerts/{aid}").status_code == 200
     collection = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
     assert all(a["id"] != aid for a in collection)
-    per_watch = client.get(f"/api/watches/{wid}/alerts").get_json()
+    per_watch = client.get(f"/api/watches/{wid}/alerts").get_json()["alerts"]
     assert all(a["id"] != aid for a in per_watch)
 
 def test_patch_restores_dismissed_alert(client, monkeypatch):
