@@ -99,6 +99,7 @@ alert still lands in the local outbox.
 
 - `active` — `1`/`true` (default), `0`/`false`, or `all`
 - `q` — case-insensitive substring match on `url` (empty ignored)
+- `has_current_price` — `1`/`true` (priced watches only) or `0`/`false` (never priced only); empty/absent means no filter
 - `sort` — `created_at` (default), `target_price`, or `url`
 - `order` — `desc` (default) or `asc`
 - `limit` — optional page size `1..100`

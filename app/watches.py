@@ -4,7 +4,8 @@
 by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 
 - ``POST   /api/watches``                  — create a watch (201 / 400)
-- ``GET    /api/watches``                  — list watches (``?active=`` filter)
+- ``GET    /api/watches``                  — list watches (``?active=``, ``?q=``,
+  ``?currency=``, ``?has_current_price=`` filters, sort/order, limit/offset)
 - ``GET    /api/watches/summary``          — read-only watchlist totals
 - ``GET    /api/watches/quota``            — active used / tier limit / remaining
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
@@ -411,6 +412,9 @@ def list_watches():
     ``q`` is ignored and combines with ``active``.
     ``currency`` is an optional 3-letter alphabetic code (case-insensitive
     exact match); invalid values are ``400``.
+    ``has_current_price`` is an optional ``1``/``true`` (watches with a priced
+    sweep) or ``0``/``false`` (watches never priced); empty/absent means no
+    filter; invalid values are ``400``.
     ``sort``: ``created_at`` (default), ``target_price``, or ``url``.
     ``order``: ``desc`` (default) or ``asc``.
     """
@@ -434,6 +438,16 @@ def list_watches():
         currency = str(currency_raw).strip()
         if len(currency) != 3 or not currency.isalpha():
             return jsonify({"errors": ["currency must be a 3-letter alphabetic code"]}), 400
+    has_raw = request.args.get("has_current_price")
+    has_current_price: bool | None = None
+    if has_raw is not None and has_raw.strip() != "":
+        key = has_raw.strip().lower()
+        if key in ("1", "true"):
+            has_current_price = True
+        elif key in ("0", "false"):
+            has_current_price = False
+        else:
+            return jsonify({"errors": ["has_current_price must be 1, 0, true, or false"]}), 400
     sort = (request.args.get("sort") or "created_at").strip().lower()
     order = (request.args.get("order") or "desc").strip().lower()
     if sort not in ("created_at", "target_price", "url"):
@@ -450,6 +464,7 @@ def list_watches():
         active=active,
         q=q,
         currency=currency,
+        has_current_price=has_current_price,
         sort=sort,
         order=order,
         limit=limit,
