@@ -79,9 +79,11 @@ def check_watches() -> dict:
     ``current_price_cents`` / ``ends_at`` persisted, and every watch whose price
     met its target is disabled (``active = 0``) so a later run cannot alert on
     it twice. Ending-soon fires at most once per watch per listing end via
-    ``ending_soon_notified_at``. Pending alerts are then delivered once via
-    ``app.alerts.deliver_pending``; a delivery failure is logged but never
-    fails the request.
+    ``ending_soon_notified_at``; it needs a fetched price (a price-drop alert
+    row stores it), so a check that got none leaves that notification pending
+    instead of recording a placeholder or failing. Pending alerts are then
+    delivered once via ``app.alerts.deliver_pending``; a delivery failure is
+    logged but never fails the request.
     """
     conn = current_app.db_conn
     config = current_app.config.get("BIDWATCH", {}) or {}
@@ -121,7 +123,7 @@ def check_watches() -> dict:
             triggered.append({"id": watch["id"], "item_name": _item_name(watch)})
             conn.execute("UPDATE watch SET active = 0 WHERE id = ?", (watch["id"],))
             continue
-        if notified:
+        if notified or price_cents is None:
             continue
         if should_fire_ending_soon(new_ends, now, lead):
             fired_at = utc_now_iso()
@@ -129,7 +131,7 @@ def check_watches() -> dict:
                 conn,
                 watch_id=watch["id"],
                 old_price=None,
-                new_price=(None if price_cents is None else price_cents / 100.0),
+                new_price=price_cents / 100.0,
                 created_at=fired_at,
             )
             _notify_new_alert(row)
