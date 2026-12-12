@@ -22,6 +22,12 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+#: SQLite's signed 64-bit INTEGER bound. A bound parameter above it raises
+#: ``sqlite3.OverflowError`` (a 500, not a 400), so any caller that binds a
+#: user-supplied integer (e.g. ``LIMIT ?`` / ``OFFSET ?``) must clamp at or
+#: below this value before running the statement.
+MAX_SQLITE_INT = 2**63 - 1
+
 SCHEMA_SQL = """
 -- Bidwatch schema (one SQLite file per workspace, at ``BIDWATCH_DB_PATH``).
 --

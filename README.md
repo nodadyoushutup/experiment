@@ -103,7 +103,7 @@ alert still lands in the local outbox.
 - `sort` — `created_at` (default), `target_price`, or `url`
 - `order` — `desc` (default) or `asc`
 - `limit` — optional page size `1..100`
-- `offset` — optional skip count `>= 0` (with `limit`)
+- `offset` — optional skip count `0..9223372036854775807` (with `limit`)
 
 ## Health check
 

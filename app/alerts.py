@@ -39,7 +39,7 @@ from enum import Enum
 
 from flask import Blueprint, current_app, jsonify, request
 
-from app.db import current_period
+from app.db import MAX_SQLITE_INT, current_period
 from app.models import delivered_alerts_in_period
 
 #: The alert API blueprint (``/api/alerts``). The alert-only read/write
@@ -85,7 +85,8 @@ def _parse_paging(args) -> tuple[int | None, int, tuple | None]:
     was absent (each caller decides its own default), *offset* defaults to
     ``0``, and *error* is a ready-to-return ``(payload, status)`` tuple when a
     value is not an integer in range — otherwise ``None``. ``limit`` must be
-    ``1..100`` and ``offset`` must be ``>= 0``.
+    ``1..100`` and ``offset`` must be ``0..MAX_SQLITE_INT``; the upper bound
+    keeps an oversized offset from overflowing SQLite's INTEGER (500).
     """
     limit: int | None = None
     offset = 0
@@ -102,9 +103,15 @@ def _parse_paging(args) -> tuple[int | None, int, tuple | None]:
         try:
             offset = int(raw_offset)
         except ValueError:
-            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
-        if offset < 0:
-            return None, 0, ({"errors": ["offset must be an integer >= 0"]}, 400)
+            return None, 0, (
+                {"errors": [f"offset must be an integer 0..{MAX_SQLITE_INT}"]},
+                400,
+            )
+        if offset < 0 or offset > MAX_SQLITE_INT:
+            return None, 0, (
+                {"errors": [f"offset must be an integer 0..{MAX_SQLITE_INT}"]},
+                400,
+            )
     return limit, offset, None
 
 
