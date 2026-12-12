@@ -48,7 +48,7 @@ from app.alerts import (
     _price_drop_query,
     should_fire_ending_soon,
 )
-from app.db import utc_now_iso
+from app.db import is_sqlite_int, utc_now_iso
 from app.sweep import _notify_new_alert, make_fetcher
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,11 @@ def check_watches() -> dict:
     for watch in rows:
         result = fetcher.fetch(_fetchable(watch))
         price_cents = None if not result or result.get("price_cents") is None else int(result["price_cents"])
+        if price_cents is not None and not is_sqlite_int(price_cents):
+            # A fetched price past SQLite's INTEGER bound cannot be bound into
+            # ``current_price_cents`` (``sqlite3.OverflowError`` — a 500); treat
+            # it like a missing price and keep the existing "no price" handling.
+            price_cents = None
         new_ends = None if not result else result.get("ends_at")
         if new_ends is None:
             new_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
@@ -209,8 +214,8 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
     """Validate a create-watch body; return ``(fields, errors)``.
 
     ``url`` must be a non-empty string and ``target_price`` a finite,
-    non-negative number; ``currency`` defaults to ``USD`` and ``active`` to
-    ``True``.
+    non-negative number whose scaled cents fit SQLite's INTEGER bound;
+    ``currency`` defaults to ``USD`` and ``active`` to ``True``.
     """
     errors: list[str] = []
     fields: dict = {}
@@ -226,6 +231,8 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
         errors.append("target_price is required and must be a number")
     elif target_price < 0:
         errors.append("target_price must not be negative")
+    elif not is_sqlite_int(int(round(target_price * 100))):
+        errors.append("target_price is too large")
     else:
         fields["target_price"] = target_price
 
@@ -255,6 +262,8 @@ def _validate_patch(body: dict) -> tuple[dict, list[str]]:
             errors.append("target_price must be a number")
         elif target_price < 0:
             errors.append("target_price must not be negative")
+        elif not is_sqlite_int(int(round(target_price * 100))):
+            errors.append("target_price is too large")
         else:
             fields["target_price"] = target_price
 
@@ -575,6 +584,11 @@ def check_watch(watch_id: int):
     )
     target_price = float(watch["target_price"])
     price = _current_price(fetcher, watch)
+    if price is not None and not is_sqlite_int(int(round(price * 100))):
+        # A fetched price past SQLite's INTEGER bound cannot be bound into
+        # ``current_price_cents`` (``sqlite3.OverflowError`` — a 500), so treat
+        # it like a missing price and take the "no usable price" path below.
+        price = None
 
     if price is None:
         # No usable price (transport/parse failure): nothing to compare.
