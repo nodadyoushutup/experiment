@@ -684,11 +684,12 @@ def get_alert(alert_id: int):
 
     ``?type=price_drop`` selects a ``watch_alert`` row serialized with
     :func:`_alert_json`; anything else selects an ending-soon ``watch`` row
-    serialized with :func:`_ending_soon_alert_json`. A missing id is a ``404``
-    with ``{"error": "alert not found"}``.
+    serialized with :func:`_ending_soon_alert_json`. The ``type`` value is
+    matched case-insensitively (see :func:`_type_arg`). A missing id is a
+    ``404`` with ``{"error": "alert not found"}``.
     """
     conn = current_app.db_conn
-    alert_type = (request.args.get("type") or "").strip()
+    alert_type = _type_arg()
     if alert_type == "price_drop":
         row = conn.execute(
             "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)

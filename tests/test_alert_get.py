@@ -29,6 +29,23 @@ def test_get_alert_price_drop(client, monkeypatch):
     assert "new_price" in body
 
 
+def test_get_alert_type_is_case_insensitive(client, monkeypatch):
+    aid = _seed_price_drop(client, monkeypatch)
+    expected = client.get(f"/api/alerts/{aid}?type=price_drop").get_json()
+    for value in ("PRICE_DROP", "Price_Drop"):
+        r = client.get(f"/api/alerts/{aid}?type={value}")
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body["id"] == aid
+        assert body == expected
+
+
+def test_get_alert_unknown_mixed_case_type_404(client):
+    r = client.get("/api/alerts/999999?type=BOGUS")
+    assert r.status_code == 404
+    assert "error" in r.get_json()
+
+
 def test_get_alert_missing_404(client):
     r = client.get("/api/alerts/999999?type=price_drop")
     assert r.status_code == 404
