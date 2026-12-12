@@ -189,10 +189,11 @@ def _price_drop_query(filters: dict, params: list[object]) -> tuple[list[dict], 
 def _parse_alert_filters(default_type: str = "ending_soon"):
     """Parse the shared alert list filters; return (filters, error_response).
 
-    ``filters`` carries ``type`` (default *default_type*), ``watch_id`` and the
-    ``since``/``until`` bounds, matching ``list_alerts`` semantics exactly
-    (``sort``/``order``/``limit``/``offset``/``include_dismissed`` are not
-    relevant to counting and stay out of the helper).
+    ``filters`` carries ``type`` (default *default_type*), ``watch_id``, the
+    ``since``/``until`` bounds and ``include_dismissed``, parsed and validated
+    like on ``list_alerts`` (kept for parity; ``sort``/``order``/``limit``/
+    ``offset`` stay out of the helper as they are not relevant to counting —
+    ``include_dismissed`` only validates the param, counting ignores it).
     """
     alert_type = (request.args.get("type") or "").strip().lower() or default_type
     watch_id = None
@@ -208,11 +209,15 @@ def _parse_alert_filters(default_type: str = "ending_soon"):
     since, until, range_err = _parse_since_until()
     if range_err is not None:
         return None, range_err
+    include_dismissed, dismissed_err = _include_dismissed_arg()
+    if dismissed_err is not None:
+        return None, dismissed_err
     return {
         "type": alert_type,
         "watch_id": watch_id,
         "since": since,
         "until": until,
+        "include_dismissed": include_dismissed,
     }, None
 
 
@@ -418,7 +423,14 @@ def export_alerts_csv():
 
 
 def alert_summary(conn, filters: dict) -> dict:
-    """Count alerts matching *filters*, split by active/dismissed and type."""
+    """Count alerts matching *filters*, split by active/dismissed and type.
+
+    ``total`` counts every row matching the where-clause filters (active and
+    soft-dismissed rows alike); ``active`` counts only rows not yet dismissed
+    (``dismissed_at IS NULL``); ``dismissed`` is the remainder. The
+    ``include_dismissed`` filter only validates the query param (bad values
+    are rejected with a 400 before counting) — it does not change the counts.
+    """
     alert_type = filters["type"]
     if alert_type not in ("price_drop", "ending_soon"):
         # Unknown type matches no rows: zeros, no error.
