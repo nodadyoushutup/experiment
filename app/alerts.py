@@ -39,7 +39,7 @@ from enum import Enum
 
 from flask import Blueprint, current_app, jsonify, request
 
-from app.db import MAX_SQLITE_INT, current_period
+from app.db import MAX_SQLITE_INT, current_period, is_sqlite_int
 from app.models import delivered_alerts_in_period
 
 #: The alert API blueprint (``/api/alerts``). The alert-only read/write
@@ -223,6 +223,11 @@ def _parse_alert_filters(default_type: str = "ending_soon"):
         try:
             watch_id = int(raw_watch_id)
         except ValueError:
+            watch_id = None
+        # An id outside SQLite's INTEGER range can never name a row and would
+        # raise ``sqlite3.OverflowError`` (a 500) when bound to ``?``, so it is
+        # rejected exactly like a non-integer value.
+        if watch_id is None or not is_sqlite_int(watch_id):
             return None, (
                 jsonify({"errors": ["watch_id must be an integer"]}),
                 400,
@@ -280,6 +285,11 @@ def _price_drop_filter_args() -> tuple[dict | None, tuple | None]:
         try:
             watch_id = int(raw_watch_id)
         except ValueError:
+            watch_id = None
+        # An id outside SQLite's INTEGER range can never name a row and would
+        # raise ``sqlite3.OverflowError`` (a 500) when bound to ``?``, so it is
+        # rejected exactly like a non-integer value.
+        if watch_id is None or not is_sqlite_int(watch_id):
             return None, (jsonify({"errors": ["watch_id must be an integer."]}), 400)
     sort = (request.args.get("sort") or "created_at").strip().lower()
     order = (request.args.get("order") or "desc").strip().lower()
@@ -609,6 +619,10 @@ def dismiss_alerts():
     for value in raw_ids:
         if isinstance(value, bool) or not isinstance(value, int):
             return jsonify({"errors": ["ids must be integers"]}), 400
+        if not is_sqlite_int(value):
+            # Outside SQLite's INTEGER range: never a real row, and binding it
+            # would raise OverflowError (a 500) instead of this 400.
+            return jsonify({"errors": ["ids must be integers"]}), 400
         if value not in ids:
             ids.append(value)
 
@@ -660,6 +674,11 @@ def _parse_alert_ids(body):
     errors: list[str] = []
     for value in raw:
         if isinstance(value, bool) or not isinstance(value, int):
+            errors.append("ids must contain only integers")
+            continue
+        if not is_sqlite_int(value):
+            # Outside SQLite's INTEGER range: never a real row, and binding it
+            # would raise OverflowError (a 500) instead of this 400.
             errors.append("ids must contain only integers")
             continue
         if value not in ids:

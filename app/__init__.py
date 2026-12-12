@@ -67,6 +67,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
+from werkzeug.routing import IntegerConverter, ValidationError
 
 from app.clock import configure_clock, iso as clock_iso, now as clock_now
 from app.clock import now_iso as clock_now_iso
@@ -79,7 +80,7 @@ from app.config import (
     load_config,
     tier_limits,
 )
-from app.db import current_period, SCHEMA_SQL
+from app.db import MAX_SQLITE_INT, current_period, SCHEMA_SQL
 from app.models import init_watch_db
 from app.routes import bp as bidwatch_bp
 from app.sweep import start_sweep_thread
@@ -99,6 +100,54 @@ _LOG_LEVELS = {
 def cents_to_dollars(cents: int) -> str:
     """Jinja helper: integer cents → ``$1,234.56``."""
     return f"${cents / 100:,.2f}"
+
+
+def _sqlite_int_pattern(max_value: int) -> str:
+    """Regex for the decimal strings of ``0..max_value`` (leading zeros allowed).
+
+    Used by :class:`SqliteIntConverter`: the bound has to live in the *regex*,
+    not only in ``to_python``. A converter that accepts ``\\d+`` and then
+    raises ``ValidationError`` from ``to_python`` makes the matcher fall back
+    to "path matched another method" — Werkzeug turns that ``NoMatch`` into a
+    ``405``, not the ``404`` an out-of-range id must produce. Rejecting the
+    value in the pattern itself means the rule never matches at all.
+    """
+    digits = str(max_value)
+    width = len(digits)
+    # A shorter run of digits is always <= max_value ("007" included: the
+    # leading-zero prefix below lets it be read as 7).
+    alternatives = [rf"\d{{1,{width - 1}}}"] if width > 1 else []
+    prefix = ""
+    for index, digit in enumerate(digits):
+        high = int(digit) - 1
+        if high >= 0:
+            alternatives.append(
+                prefix + f"[0-{high}]" + rf"\d{{{width - index - 1}}}"
+            )
+        prefix += digit
+    alternatives.append(prefix)
+    return "0*(?:" + "|".join(alternatives) + ")"
+
+
+class SqliteIntConverter(IntegerConverter):
+    """``<int:...>`` converter bounded at SQLite's INTEGER max (EXPERIMENT-95).
+
+    Every ``<int:...>`` route variable here is a primary key, so a value above
+    ``MAX_SQLITE_INT`` can never name a row — and binding it to ``?`` raises
+    ``sqlite3.OverflowError`` (a 500) instead of the 404 the route documents.
+    :attr:`regex` therefore only matches ids ``0..MAX_SQLITE_INT``, so an
+    oversized path id simply does not match the rule and Flask answers 404:
+    the JSON handler for ``/api/*`` and the rendered page for HTML routes.
+    In-range ids (including the bound itself) parse exactly as before.
+    """
+
+    regex = _sqlite_int_pattern(MAX_SQLITE_INT)
+
+    def to_python(self, value: str):
+        parsed = super().to_python(value)
+        if parsed > MAX_SQLITE_INT:
+            raise ValidationError()
+        return parsed
 
 
 def period(now=None) -> str:
@@ -327,6 +376,12 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
     app.jinja_env.globals["period"] = period
 
     # -- routes ----------------------------------------------------------
+    # Bound the ``int`` converter *before* any rule is added: rules capture
+    # their converters at ``Map.add``/``Rule.bind`` time, so an oversized path
+    # id must be rejected by the matcher for every ``<int:...>`` route
+    # (watches, alerts, listings) instead of reaching a handler and raising
+    # ``sqlite3.OverflowError`` (EXPERIMENT-95).
+    app.url_map.converters["int"] = SqliteIntConverter
     app.register_blueprint(bidwatch_bp)
     app.register_blueprint(watches_bp)
     app.register_blueprint(alerts_bp)
