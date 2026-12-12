@@ -44,7 +44,11 @@ def _field(alert, *names):
     """Read the first present field from *alert*.
 
     Attribute access is tried first (ORM objects, simple records) and
-    dict-style ``.get()`` is used as a fallback for plain mappings.
+    dict-style ``.get()`` is used as a fallback for plain mappings. A
+    ``sqlite3.Row`` — what ``app.models.insert_watch_alert`` returns and what
+    the production webhook call sites hand to :func:`send_alert_webhook` —
+    supports neither, so its ``keys()`` plus ``row[name]`` indexing surface
+    is read as a last resort.
     Returns ``None`` when nothing matches, so missing fields serialize as
     null rather than raising.
     """
@@ -61,6 +65,23 @@ def _field(alert, *names):
                 value = None
             if value is not None:
                 return value
+    # sqlite3.Row exposes ``keys()`` and ``__getitem__`` but no attribute or
+    # ``.get()`` access; match the requested names against the real column
+    # list so an absent column degrades to ``None`` instead of ``IndexError``.
+    keys = getattr(alert, "keys", None)
+    if callable(keys):
+        try:
+            known = keys()
+        except Exception:  # pragma: no cover - defensive
+            return None
+        for name in names:
+            if name in known:
+                try:
+                    value = alert[name]
+                except (KeyError, IndexError, TypeError):  # pragma: no cover
+                    value = None
+                if value is not None:
+                    return value
     return None
 
 
@@ -70,8 +91,12 @@ def _alert_created(alert):
 
 
 def _build_payload(alert) -> dict:
-    """Build the JSON payload for an alert using attribute/get fallbacks."""
-    price = _field(alert, "price", "current_price")
+    """Build the JSON payload for an alert using attribute/get fallbacks.
+
+    A ``watch_alert`` row stores the new price in ``new_price``, so that
+    column is the last price alias for the production ``sqlite3.Row`` path.
+    """
+    price = _field(alert, "price", "current_price", "new_price")
 
     created = _alert_created(alert)
     if isinstance(created, datetime):
