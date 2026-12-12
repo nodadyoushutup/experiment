@@ -195,6 +195,14 @@ def _as_number(value):
     return number if math.isfinite(number) else None
 
 
+def _valid_currency(value) -> bool:
+    """True when ``value`` is a 3-letter alphabetic currency code."""
+    if not isinstance(value, str):
+        return False
+    code = value.strip()
+    return len(code) == 3 and code.isalpha()
+
+
 def _validate(body: dict) -> tuple[dict, list[str]]:
     """Validate a create-watch body; return ``(fields, errors)``.
 
@@ -220,10 +228,10 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
         fields["target_price"] = target_price
 
     currency = body.get("currency", "USD")
-    if isinstance(currency, str) and currency.strip():
+    if _valid_currency(currency):
         fields["currency"] = currency.strip()
     else:
-        errors.append("currency must be a non-empty string")
+        errors.append("currency must be a 3-letter alphabetic code")
 
     active = body.get("active", True)
     if isinstance(active, bool):
@@ -257,10 +265,10 @@ def _validate_patch(body: dict) -> tuple[dict, list[str]]:
 
     if "currency" in body:
         currency = body.get("currency")
-        if isinstance(currency, str) and currency.strip():
+        if _valid_currency(currency):
             fields["currency"] = currency.strip()
         else:
-            errors.append("currency must be a non-empty string")
+            errors.append("currency must be a 3-letter alphabetic code")
 
     if not fields and not errors:
         errors.append("provide target_price, active, and/or currency")

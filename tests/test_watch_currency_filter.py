@@ -18,6 +18,36 @@ def _create(client, url: str, currency: str = "USD", active: bool = True):
     )
 
 
+def _create_raw(client, url: str, payload: dict):
+    return client.post("/api/watches", json={"url": url, "target_price": 10, **payload})
+
+
+def test_create_multi_letter_currency_400(client):
+    r = _create_raw(client, "https://ebay.test/write/dollars", {"currency": "dollars"})
+    assert r.status_code == 400
+    assert isinstance(r.get_json()["errors"], list)
+
+
+def test_create_two_letter_currency_400(client):
+    r = _create_raw(client, "https://ebay.test/write/usc", {"currency": "US"})
+    assert r.status_code == 400
+    assert isinstance(r.get_json()["errors"], list)
+
+
+def test_create_lowercase_currency_round_trips(client):
+    created = _create_raw(client, "https://ebay.test/write/lower", {"currency": "usd"})
+    assert created.status_code == 201
+    body = client.get("/api/watches?currency=usd").get_json()
+    assert [row["url"] for row in body] == ["https://ebay.test/write/lower"]
+    assert body[0]["currency"] == "usd"
+
+
+def test_create_without_currency_defaults_to_usd(client):
+    r = _create_raw(client, "https://ebay.test/write/default", {})
+    assert r.status_code == 201
+    assert r.get_json()["currency"] == "USD"
+
+
 def test_currency_filters_case_insensitive(client):
     assert _create(client, "https://ebay.test/usd", "USD").status_code == 201
     assert _create(client, "https://ebay.test/eur", "EUR").status_code == 201
