@@ -469,6 +469,7 @@ def list_watches_filtered(
     active: bool | None,
     q: str | None = None,
     currency: str | None = None,
+    has_current_price: bool | None = None,
     sort: str = "created_at",
     order: str = "desc",
     limit: int | None = None,
@@ -478,10 +479,13 @@ def list_watches_filtered(
 
     Optional ``q`` applies a case-insensitive substring match on ``url``.
     Empty/whitespace ``q`` is ignored. Optional ``currency`` is a
-    case-insensitive exact match on the ``currency`` column. ``sort`` /
-    ``order`` must already be validated by the caller (whitelist only —
-    never raw SQL fragments). ``limit`` / ``offset`` paginate after ordering
-    when ``limit`` is set.
+    case-insensitive exact match on the ``currency`` column. Optional
+    ``has_current_price`` keeps only watches with a priced sweep
+    (``current_price_cents IS NOT NULL``) when ``True`` and only watches
+    never priced (``current_price_cents IS NULL``) when ``False``; ``None``
+    (default) leaves the column unfiltered. ``sort`` / ``order`` must already
+    be validated by the caller (whitelist only — never raw SQL fragments).
+    ``limit`` / ``offset`` paginate after ordering when ``limit`` is set.
     """
     needle = (q or "").strip()
     clauses: list[str] = []
@@ -495,6 +499,11 @@ def list_watches_filtered(
     if currency:
         clauses.append("LOWER(currency) = ?")
         params.append(currency.casefold())
+    if has_current_price is not None:
+        if has_current_price:
+            clauses.append("current_price_cents IS NOT NULL")
+        else:
+            clauses.append("current_price_cents IS NULL")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     column = _WATCH_SORT_COLUMNS.get(sort, "created_at")
     direction = _WATCH_SORT_ORDERS.get(order, "DESC")
