@@ -82,7 +82,12 @@ def _parse_price(raw: str | None) -> int | None:
         return None
     if not math.isfinite(value) or value < 0:
         return None
-    return int(round(value * 100))
+    cents = int(round(value * 100))
+    # A value above SQLite's INTEGER bound would raise ``sqlite3.OverflowError``
+    # (a 500) when bound into ``price_cents``; reject it as bad input instead.
+    if cents > MAX_SQLITE_INT:
+        return None
+    return cents
 
 
 def _parse_ends_at(raw: str | None) -> str | None:
