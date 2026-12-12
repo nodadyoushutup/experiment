@@ -197,8 +197,9 @@ def _as_number(value):
 def _validate(body: dict) -> tuple[dict, list[str]]:
     """Validate a create-watch body; return ``(fields, errors)``.
 
-    ``url`` must be a non-empty string and ``target_price`` a finite number;
-    ``currency`` defaults to ``USD`` and ``active`` to ``True``.
+    ``url`` must be a non-empty string and ``target_price`` a finite,
+    non-negative number; ``currency`` defaults to ``USD`` and ``active`` to
+    ``True``.
     """
     errors: list[str] = []
     fields: dict = {}
@@ -212,6 +213,8 @@ def _validate(body: dict) -> tuple[dict, list[str]]:
     target_price = _as_number(body.get("target_price"))
     if target_price is None:
         errors.append("target_price is required and must be a number")
+    elif target_price < 0:
+        errors.append("target_price must not be negative")
     else:
         fields["target_price"] = target_price
 
@@ -239,6 +242,8 @@ def _validate_patch(body: dict) -> tuple[dict, list[str]]:
         target_price = _as_number(body.get("target_price"))
         if target_price is None:
             errors.append("target_price must be a number")
+        elif target_price < 0:
+            errors.append("target_price must not be negative")
         else:
             fields["target_price"] = target_price
 
