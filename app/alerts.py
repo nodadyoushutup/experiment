@@ -131,25 +131,39 @@ def _ending_soon_alert_json(watch) -> dict:
 def _parse_since_until():
     """Parse optional ``since``/``until`` ISO timestamps; return bounds or error.
 
-    Returns ``(since, until, error_response)``. Bounds are compared as strings
-    against ISO ``created_at`` / ``ending_soon_notified_at`` values.
+    Returns ``(since, until, error_response)``. Each bound is parsed to an
+    instant, normalized to canonical UTC (``%Y-%m-%dT%H:%M:%SZ``, byte-identical
+    to :func:`app.db.utc_now_iso`) and compared with the stored
+    ``created_at`` / ``ending_soon_notified_at`` strings as instants: an
+    offset (``+HH:MM``), ``Z``, ``+00:00``, a date-only value and a space
+    separator all denote the same instant, so ``since``/``until`` are ordered
+    as instants too. A naive value is read as UTC.
     """
     since = (request.args.get("since") or "").strip() or None
     until = (request.args.get("until") or "").strip() or None
+    parsed: dict[str, datetime] = {}
     for label, raw in (("since", since), ("until", until)):
         if raw is None:
             continue
-        # Minimal ISO-8601 sanity: must parse via fromisoformat after Z→+00:00.
-        try:
-            from datetime import datetime
-            # Query strings turn "+" into space; normalize before parse.
-            normalized = raw.replace(" ", "+").replace("Z", "+00:00")
-            datetime.fromisoformat(normalized)
-        except ValueError:
+        # Query strings turn "+" into a space and may use a space for "T";
+        # try both separators so every equivalent spelling parses.
+        for sep in ("+", "T"):
+            candidate = raw.replace(" ", sep).replace("Z", "+00:00")
+            try:
+                parsed[label] = _as_utc(datetime.fromisoformat(candidate))
+                break
+            except ValueError:
+                continue
+        else:
             return None, None, (jsonify({"errors": [f"{label} must be an ISO-8601 timestamp"]}), 400)
-    if since and until and since > until:
+    if "since" in parsed and "until" in parsed and parsed["since"] > parsed["until"]:
         return None, None, (jsonify({"errors": ["since must be <= until"]}), 400)
-    return since, until, None
+    canonical = "%Y-%m-%dT%H:%M:%SZ"
+    return (
+        parsed["since"].strftime(canonical) if "since" in parsed else None,
+        parsed["until"].strftime(canonical) if "until" in parsed else None,
+        None,
+    )
 
 
 def _price_drop_query(filters: dict, params: list[object]) -> tuple[list[dict], int]:
@@ -311,7 +325,9 @@ def list_alerts():
     includes ``alerts`` and ``total``. Optional ``watch_id`` (integer) further
     restricts ``type=price_drop`` rows to that watch; a non-integer value is
     ``400``. Optional ``include_dismissed`` (default false) includes
-    soft-dismissed price-drop rows when true.
+    soft-dismissed price-drop rows when true. ``since``/``until`` accept any
+    equivalent ISO-8601 spelling and are normalized to UTC instants before the
+    comparison.
     """
     alert_type = _type_arg()
     filters, filter_err = _price_drop_filter_args()
@@ -372,7 +388,8 @@ def export_alerts_csv():
     they do for the listing endpoint, and a bad value is ``400`` with an
     ``errors`` list. The response is a ``text/csv`` attachment named
     ``alerts.csv``; a filter that matches nothing still returns ``200`` with
-    just the header row.
+    just the header row. ``since``/``until`` are normalized to UTC instants
+    before the comparison.
     """
     filters, filter_err = _price_drop_filter_args()
     if filter_err is not None:
