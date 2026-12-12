@@ -48,6 +48,7 @@ marketplace-row layer.
 from __future__ import annotations
 
 import json
+import math
 import random
 import urllib.error
 import urllib.request
@@ -190,26 +191,36 @@ def _as_price(row: Mapping):
     """Whole-currency ``price`` for a raw row (``None`` when absent).
 
     ``price`` wins; ``price_cents`` is accepted and converted.  A present but
-    unparseable price is a malformed payload and raises :class:`FetchError`.
+    unparseable price is a malformed payload and raises :class:`FetchError`, as
+    is a price that parses to a non-finite float (``nan``/``inf``): downstream
+    cent conversion cannot represent it, so it is rejected here instead.
     """
     raw = None
     if row.get("price") is not None:
         raw = row["price"]
     elif row.get("price_cents") is not None:
         try:
-            return round(float(row["price_cents"]) / 100.0, 2)
+            cents = float(row["price_cents"])
         except (TypeError, ValueError):
             raise FetchError(
                 f"listing price_cents={row.get('price_cents')!r} is not a number"
             ) from None
+        if not math.isfinite(cents):
+            raise FetchError(
+                f"listing price_cents={row.get('price_cents')!r} is not finite"
+            ) from None
+        return round(cents / 100.0, 2)
     if raw is None:
         return None
     if isinstance(raw, bool):
         raise FetchError(f"listing price={raw!r} is not a number")
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         raise FetchError(f"listing price={raw!r} is not a number") from None
+    if not math.isfinite(value):
+        raise FetchError(f"listing price={raw!r} is not finite") from None
+    return value
 
 
 def normalize_row(row: Mapping) -> dict:
