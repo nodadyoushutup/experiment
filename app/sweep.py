@@ -38,6 +38,7 @@ and ``start_sweep_thread()`` (background thread started with the app).
 from __future__ import annotations
 
 import json
+import logging
 import random
 import threading
 from datetime import datetime, timedelta, timezone
@@ -51,6 +52,11 @@ FetchResult = dict
 
 #: Timestamp format shared with ``app.db`` (UTC, second precision).
 ISO_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+logger = logging.getLogger(__name__)
+
+#: Default ending-soon window (hours) used when the configured one is bad.
+DEFAULT_WINDOW_HOURS = 24.0
 
 
 def iso(when: datetime) -> str:
@@ -366,10 +372,25 @@ class SweepWorker:
         self.fetcher = fetcher
         self.config = config
         self._now = now
+        raw = config.get("ENDING_SOON_WINDOW_HOURS", 24)
+        if raw is None:
+            raw = 24
         try:
-            self.window_hours = float(config.get("ENDING_SOON_WINDOW_HOURS", 24) or 24)
+            window = float(raw)
         except (TypeError, ValueError):  # pragma: no cover — defensive
-            self.window_hours = 24.0
+            self.window_hours = DEFAULT_WINDOW_HOURS
+        else:
+            if window <= 0:
+                # A non-positive window would silently disable every
+                # ``ending_soon`` event (the check is ``0 <= left <= window``),
+                # so fall back to the default and say so once.
+                logger.warning(
+                    "ENDING_SOON_WINDOW_HOURS=%r is not positive; using %s hours",
+                    raw,
+                    DEFAULT_WINDOW_HOURS,
+                )
+                window = DEFAULT_WINDOW_HOURS
+            self.window_hours = window
 
     # -- helpers -----------------------------------------------------
 

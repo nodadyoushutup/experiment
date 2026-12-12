@@ -17,9 +17,12 @@ autostart guard proves ``create_app`` never spawns a sweep thread.
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
-from app.sweep import SeededFetcher, iso, parse_iso
+import pytest
+
+from app.sweep import SeededFetcher, SweepWorker, iso, parse_iso
 
 ISO_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -328,3 +331,43 @@ def test_run_once_starts_no_sweep_thread(worker, assert_no_sweep_thread):
     """Driving a pass explicitly never autostarts the background worker."""
     worker.run_once()
     assert_no_sweep_thread()
+
+
+# ------------------------------------------------- ending-soon window hours
+
+
+@pytest.mark.parametrize("raw", [0, 0.0, -5, -1.5])
+def test_non_positive_window_hours_clamp_to_default(
+    conn, make_worker, seeded_fetcher, raw, caplog, monkeypatch
+):
+    """A zero or negative window would silently disable every ending_soon
+    event, so it falls back to the 24-hour default with one warning."""
+    # ``create_app`` sets ``propagate = False`` on the ``app`` logger (see
+    # test_notifier.py), which cuts off its children like ``app.sweep`` from
+    # the root logger; re-enable propagation on the ``app`` logger AND on
+    # ``app.sweep`` itself so ``caplog`` sees the clamp warning.
+    monkeypatch.setattr(logging.getLogger("app"), "propagate", True)
+    monkeypatch.setattr(logging.getLogger("app.sweep"), "propagate", True)
+    config = {"ENDING_SOON_WINDOW_HOURS": raw}
+    with caplog.at_level(logging.WARNING):
+        worker = SweepWorker(conn, seeded_fetcher, config)
+    assert worker.window_hours == 24.0
+    assert any(
+        record.name == "app.sweep" and record.levelno == logging.WARNING
+        for record in caplog.records
+    )
+    assert "not positive" in caplog.text
+
+
+def test_positive_window_hours_kept_as_is(conn, make_worker, seeded_fetcher):
+    """A valid positive window is honored verbatim, with no warning."""
+    worker = SweepWorker(conn, seeded_fetcher, {"ENDING_SOON_WINDOW_HOURS": 12})
+    assert worker.window_hours == 12.0
+
+
+def test_non_numeric_window_hours_still_falls_back(
+    conn, make_worker, seeded_fetcher, caplog
+):
+    """The pre-existing TypeError/ValueError guard is unchanged."""
+    worker = SweepWorker(conn, seeded_fetcher, {"ENDING_SOON_WINDOW_HOURS": "wide"})
+    assert worker.window_hours == 24.0
