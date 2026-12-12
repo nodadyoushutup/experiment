@@ -143,6 +143,9 @@ status codes.
 
 Alert list/read endpoints default to `type=ending_soon`; pass `type=price_drop`
 for persisted price-drop alerts. Dismissal is a soft delete (`dismissed_at`).
+`since`/`until` accept ISO-8601 timestamps in any equivalent spelling (trailing
+`Z`, a `+HH:MM` offset, `+00:00`, date-only, or a space instead of `T`); both
+are normalized to UTC, and `since`/`until` are compared as instants.
 
 - `GET /api/alerts` — list alerts. Query: `type`, `watch_id`, `sort` (`created_at`/`price`), `order`, `limit` (default 50, max 100), `offset`, `since`, `until`, `include_dismissed`. Returns `alerts` and `total`. 200, 400.
 - `GET /api/alerts/<alert_id>` — one alert (`?type=price_drop` selects a price-drop alert; the value is matched case-insensitively). 200, 404.
