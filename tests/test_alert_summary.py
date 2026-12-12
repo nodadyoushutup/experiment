@@ -87,6 +87,29 @@ def test_summary_invalid_watch_id_400(client):
     assert "errors" in r.get_json()
 
 
+def test_summary_include_dismissed_counts_dismissed_rows(client, monkeypatch):
+    _seed_price_drop(client, monkeypatch, 2)
+    alerts = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
+    assert client.delete(f"/api/alerts/{alerts[0]['id']}").status_code == 200
+    # Default: total counts every matching row, dismissed split included.
+    default = _summary(client, "?type=price_drop").get_json()
+    assert default["total"] == 2
+    assert default["active"] == 1
+    assert default["dismissed"] == 1
+    # include_dismissed: same counts; the flag only validates the param.
+    body = _summary(client, "?type=price_drop&include_dismissed=true").get_json()
+    assert body["total"] == 2
+    assert body["active"] == 1
+    assert body["dismissed"] == 1
+    assert body["by_type"] == {"price_drop": 2}
+
+
+def test_summary_include_dismissed_invalid_400(client):
+    r = _summary(client, "?include_dismissed=maybe")
+    assert r.status_code == 400
+    assert "errors" in r.get_json()
+
+
 def test_summary_ending_soon_watch_id_filter(client):
     ids = []
     for i in range(2):

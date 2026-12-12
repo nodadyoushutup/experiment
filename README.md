@@ -150,7 +150,7 @@ for persisted price-drop alerts. Dismissal is a soft delete (`dismissed_at`).
 - `PATCH /api/alerts/<alert_id>` — restore a dismissed alert; body must be `{"dismissed": false}`. 200, 400, 404.
 - `POST /api/alerts/dismiss` — bulk-dismiss; body is a list of integer ids or `{"ids": [...]}`. Idempotent. 200, 400.
 - `POST /api/alerts/restore` — bulk-restore; body `{"ids": [...]}`; reports `restored`, `ids`, `missing`. 200, 400.
-- `GET /api/alerts/summary` — alert counts by active/dismissed and type; same filters as the list. 200, 400.
+- `GET /api/alerts/summary` — alert counts by active/dismissed and type; same filters as the list, including `include_dismissed` (with it, soft-dismissed rows count toward `total`). 200, 400.
 - `GET /api/alerts/export.csv` — price-drop alerts as a `text/csv` attachment (`alerts.csv`), oldest first; accepts `watch_id`, `since`, `until`, `include_dismissed`. 200, 400.
 
 ## Deliverables
