@@ -6,7 +6,9 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 - ``POST   /api/watches``                  — create a watch (201 / 400)
 - ``GET    /api/watches``                  — list watches (``?active=``, ``?q=``,
   ``?currency=``, ``?has_current_price=`` filters, sort/order, limit/offset)
-- ``GET    /api/watches/summary``          — read-only watchlist totals
+- ``GET    /api/watches/summary``          — read-only watchlist totals over
+  the same ``active``/``q``/``currency``/``has_current_price`` scope as the
+  list (active only by default)
 - ``GET    /api/watches/quota``            — active used / tier limit / remaining
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
 - ``PATCH  /api/watches/<watch_id>``       — update target_price/active/currency (200 / 400 / 404)
@@ -222,6 +224,68 @@ def _valid_currency(value) -> bool:
     return len(code) == 3 and code.isalpha()
 
 
+def _watch_scope_args(args) -> tuple[dict, tuple | None]:
+    """Parse the shared active/q/currency/has_current_price scope params.
+
+    Returns ``(scope, error)`` where *scope* has keys ``active``, ``q``,
+    ``currency``, ``has_current_price`` and *error* is a ready-to-return
+    ``(payload, status)`` tuple, or ``None``. ``GET /api/watches`` and
+    ``GET /api/watches/summary`` both use this so their filter contracts can
+    never drift: ``active`` defaults to ``True`` (active only), ``all`` means
+    no active filter, ``q`` is passed through untouched (the model strips and
+    ignores an empty needle), ``currency`` is a 3-letter alphabetic code
+    (case-insensitive), and ``has_current_price`` selects priced / never
+    priced watches. Anything else is a ``400`` with the documented message.
+    """
+    raw = args.get("active")
+    if raw is None or raw == "":
+        active: bool | None = True
+    else:
+        key = raw.strip().lower()
+        if key in ("1", "true"):
+            active = True
+        elif key in ("0", "false"):
+            active = False
+        elif key == "all":
+            active = None
+        else:
+            return {}, (
+                jsonify({"errors": ["active must be 1, 0, true, false, or all"]}),
+                400,
+            )
+    q = args.get("q")
+    currency_raw = args.get("currency")
+    currency = None
+    if currency_raw is not None and str(currency_raw).strip() != "":
+        currency = str(currency_raw).strip()
+        if not _valid_currency(currency):
+            return {}, (
+                jsonify({"errors": ["currency must be a 3-letter alphabetic code"]}),
+                400,
+            )
+    has_raw = args.get("has_current_price")
+    has_current_price: bool | None = None
+    if has_raw is not None and has_raw.strip() != "":
+        key = has_raw.strip().lower()
+        if key in ("1", "true"):
+            has_current_price = True
+        elif key in ("0", "false"):
+            has_current_price = False
+        else:
+            return {}, (
+                jsonify(
+                    {"errors": ["has_current_price must be 1, 0, true, or false"]}
+                ),
+                400,
+            )
+    return {
+        "active": active,
+        "q": q,
+        "currency": currency,
+        "has_current_price": has_current_price,
+    }, None
+
+
 def _validate(body: dict) -> tuple[dict, list[str]]:
     """Validate a create-watch body; return ``(fields, errors)``.
 
@@ -328,11 +392,29 @@ def _current_price(fetcher, watch):
 
 
 
-def watchlist_summary(conn) -> dict:
-    """Aggregate watchlist value totals from the persisted ``watch`` table."""
-    rows = conn.execute(
-        "SELECT target_price, current_price_cents FROM watch"
-    ).fetchall()
+def watchlist_summary(
+    conn,
+    *,
+    active: bool | None = True,
+    q: str | None = None,
+    currency: str | None = None,
+    has_current_price: bool | None = None,
+) -> dict:
+    """Aggregate watchlist value totals over the shared watch scope.
+
+    The totals cover exactly the rows ``GET /api/watches`` would list for the
+    same ``active`` / ``q`` / ``currency`` / ``has_current_price`` scope (the
+    ``models.list_watches_filtered`` query without paging), so watches the
+    list view hides — e.g. the ones auto-deactivated after a trigger — stop
+    inflating ``watch_count`` and the value totals.
+    """
+    rows = models.list_watches_filtered(
+        conn,
+        active=active,
+        q=q,
+        currency=currency,
+        has_current_price=has_current_price,
+    )
     watch_count = len(rows)
     total_current = 0.0
     priced = 0
@@ -362,8 +444,17 @@ def watchlist_summary(conn) -> dict:
 @bp.get("/summary")
 @bp.get("/summary/")
 def get_watchlist_summary():
-    """Return aggregated watchlist value totals (``GET /api/watches/summary``)."""
-    return jsonify(watchlist_summary(current_app.db_conn))
+    """Aggregate watchlist totals over the same scope as ``GET /api/watches``.
+
+    Accepts ``?active=`` (default ``1``), ``?q=``, ``?currency=``, and
+    ``?has_current_price=`` with the list's exact contract; ``sort`` /
+    ``order`` / ``limit`` / ``offset`` do not apply here (they are neither
+    validated nor applied).
+    """
+    scope, scope_err = _watch_scope_args(request.args)
+    if scope_err is not None:
+        return scope_err
+    return jsonify(watchlist_summary(current_app.db_conn, **scope))
 
 
 def watch_quota(conn, config: dict) -> dict:
@@ -449,36 +540,9 @@ def list_watches():
     ``sort``: ``created_at`` (default), ``target_price``, or ``url``.
     ``order``: ``desc`` (default) or ``asc``.
     """
-    raw = request.args.get("active")
-    if raw is None or raw == "":
-        active: bool | None = True
-    else:
-        key = raw.strip().lower()
-        if key in ("1", "true"):
-            active = True
-        elif key in ("0", "false"):
-            active = False
-        elif key == "all":
-            active = None
-        else:
-            return jsonify({"errors": ["active must be 1, 0, true, false, or all"]}), 400
-    q = request.args.get("q")
-    currency_raw = request.args.get("currency")
-    currency = None
-    if currency_raw is not None and str(currency_raw).strip() != "":
-        currency = str(currency_raw).strip()
-        if len(currency) != 3 or not currency.isalpha():
-            return jsonify({"errors": ["currency must be a 3-letter alphabetic code"]}), 400
-    has_raw = request.args.get("has_current_price")
-    has_current_price: bool | None = None
-    if has_raw is not None and has_raw.strip() != "":
-        key = has_raw.strip().lower()
-        if key in ("1", "true"):
-            has_current_price = True
-        elif key in ("0", "false"):
-            has_current_price = False
-        else:
-            return jsonify({"errors": ["has_current_price must be 1, 0, true, or false"]}), 400
+    scope, scope_error = _watch_scope_args(request.args)
+    if scope_error is not None:
+        return scope_error
     sort = (request.args.get("sort") or "created_at").strip().lower()
     order = (request.args.get("order") or "desc").strip().lower()
     if sort not in ("created_at", "target_price", "url"):
@@ -492,10 +556,10 @@ def list_watches():
         return jsonify(paging_error[0]), paging_error[1]
     rows = models.list_watches_filtered(
         current_app.db_conn,
-        active=active,
-        q=q,
-        currency=currency,
-        has_current_price=has_current_price,
+        active=scope["active"],
+        q=scope["q"],
+        currency=scope["currency"],
+        has_current_price=scope["has_current_price"],
         sort=sort,
         order=order,
         limit=limit,
