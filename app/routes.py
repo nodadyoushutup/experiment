@@ -40,7 +40,7 @@ from flask import (
 
 import app.models as models
 from app.alerts import AlertDeliverer
-from app.db import current_period
+from app.db import MAX_SQLITE_INT, current_period
 from app.sweep import SweepWorker, make_fetcher, parse_iso
 
 bp = Blueprint("bidwatch", __name__)
@@ -367,7 +367,9 @@ def events():
     ws = _workspace()
     limit_raw = request.args.get("limit", "")
     try:
-        limit = max(int(limit_raw), 1)
+        # Clamp below SQLite's INTEGER max: a huge limit would otherwise be
+        # bound into ``LIMIT ?`` and raise sqlite3.OverflowError (500).
+        limit = min(max(int(limit_raw), 1), MAX_SQLITE_INT)
     except ValueError:
         limit = 50
     kind = request.args.get("kind", "").strip()
