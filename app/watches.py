@@ -187,11 +187,23 @@ def _watch_json(row) -> dict:
 
 
 def _as_number(value):
-    """Coerce a JSON number (or numeric string) to float; ``None`` if invalid."""
+    """Coerce a JSON number (or numeric string) to float; ``None`` if invalid.
+
+    A JSON int too large for ``float`` (``float(10**400)`` raises
+    ``OverflowError``) can never be a usable price, so it is rejected exactly
+    like any other non-numeric value: uncoercible input returns ``None`` and
+    the callers turn that into their documented 400 instead of a 500.
+    """
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
+        # ``float("1e400")`` is ``inf`` and is dropped by the ``isfinite``
+        # guard below, but a huge *int* literal raises instead — which would
+        # escape as a 500. Treat it as invalid input.
+        try:
+            number = float(value)
+        except (OverflowError, ValueError, TypeError):
+            return None
     elif isinstance(value, str):
         try:
             number = float(value.strip())
