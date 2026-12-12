@@ -28,6 +28,19 @@ from pathlib import Path
 #: below this value before running the statement.
 MAX_SQLITE_INT = 2**63 - 1
 
+
+def is_sqlite_int(value: int) -> bool:
+    """``True`` when *value* can be bound as a SQLite INTEGER parameter.
+
+    Every primary key here is a non-negative autoincrement id, so the accepted
+    range is ``0 <= value <= MAX_SQLITE_INT``. A user-supplied identifier above
+    the bound cannot be bound to ``?`` (``sqlite3.OverflowError`` — a 500, not
+    the 400/404 the endpoint documents) and can never name a row, so callers
+    check it with this shared predicate instead of clamping.
+    """
+    return 0 <= value <= MAX_SQLITE_INT
+
+
 SCHEMA_SQL = """
 -- Bidwatch schema (one SQLite file per workspace, at ``BIDWATCH_DB_PATH``).
 --
