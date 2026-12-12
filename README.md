@@ -99,11 +99,17 @@ alert still lands in the local outbox.
 
 - `active` — `1`/`true` (default), `0`/`false`, or `all`
 - `q` — case-insensitive substring match on `url` (empty ignored)
+- `currency` — 3-letter alphabetic code, case-insensitive exact match (empty ignored)
 - `has_current_price` — `1`/`true` (priced watches only) or `0`/`false` (never priced only); empty/absent means no filter
 - `sort` — `created_at` (default), `target_price`, or `url`
 - `order` — `desc` (default) or `asc`
 - `limit` — optional page size `1..100`
 - `offset` — optional skip count `0..9223372036854775807` (with `limit`)
+
+`GET /api/watches/summary` takes the same scope params — `active` (default
+`1`), `q`, `currency`, `has_current_price` — and aggregates over them; `sort`,
+`order`, `limit`, and `offset` do not apply to it (they are neither validated
+nor applied there).
 
 ## Health check
 
@@ -137,7 +143,7 @@ status codes.
 - `POST /api/watches/<watch_id>/check` — fetch the current price now, persist it, and create a price-drop alert only on a strict drop below `target_price`; response has `watch`, `price` and `alert` (null when none). 200, 404.
 - `POST /api/watches/check` — re-check every active watch now and report the triggered ones. 200.
 - `GET /api/watches/quota` — active-watch usage: `used`, `limit`, `remaining`. 200.
-- `GET /api/watches/summary` — aggregate watchlist totals (current and target value, counts). 200.
+- `GET /api/watches/summary` — aggregate watchlist totals (current and target value, counts) over the same scope as the list: `active` (default `1`), `q`, `currency`, `has_current_price`. `sort`/`order`/`limit`/`offset` do not apply. 200, 400.
 
 ### Alerts
 
