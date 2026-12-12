@@ -152,7 +152,12 @@ def _parse_since_until():
             try:
                 parsed[label] = _as_utc(datetime.fromisoformat(candidate))
                 break
-            except ValueError:
+            except (ValueError, OverflowError):
+                # ``OverflowError``: an extreme UTC offset (e.g.
+                # ``0001-01-01T00:00:00+23:59``) shifts the instant past the
+                # representable ``datetime`` range, so normalizing it in
+                # ``_as_utc`` raises. That is just as invalid as a malformed
+                # string — without this it escaped as a 500.
                 continue
         else:
             return None, None, (jsonify({"errors": [f"{label} must be an ISO-8601 timestamp"]}), 400)
@@ -799,7 +804,16 @@ def should_fire_ending_soon(ends_at, now: datetime, lead_minutes: float) -> bool
 
 
 def _parse_iso_utc(value) -> datetime | None:
-    """Parse an ISO-8601 timestamp into an aware UTC datetime (or ``None``)."""
+    """Parse an ISO-8601 timestamp into an aware UTC datetime (or ``None``).
+
+    ``None`` covers every unusable input, including an instant that is outside
+    ``datetime``'s representable range: an extreme UTC offset (e.g.
+    ``0001-01-01T00:00:00+23:59``) parses fine, but normalizing it to UTC in
+    :func:`_as_utc` raises ``OverflowError``. That is just as unusable as a
+    malformed string, so it is caught here rather than in ``_as_utc`` — the
+    latter is a plain normalizer whose callers all want the same "not a valid
+    timestamp" answer, and widening one ``except`` is the minimal fix.
+    """
     if value is None or isinstance(value, datetime):
         return _as_utc(value) if isinstance(value, datetime) else None
     text = str(value).strip()
@@ -809,7 +823,7 @@ def _parse_iso_utc(value) -> datetime | None:
         text = text[:-1] + "+00:00"
     try:
         return _as_utc(datetime.fromisoformat(text))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
