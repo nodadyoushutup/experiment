@@ -182,13 +182,46 @@ class SeededFetcher:
 # ---------------------------------------------------------------- live
 
 
+def _coerce_price_cents(data: dict) -> int | None:
+    """Coerce a live JSON payload's price to cents; ``None`` when unusable.
+
+    ``price_cents`` (already cents) wins over ``price`` (whole currency units),
+    which is scaled by 100. ``None`` and ``bool`` are rejected outright —
+    ``True`` is not a price — as is anything ``int``/``float`` cannot parse
+    (``"abc"``), so a garbage field fails like malformed JSON instead of
+    raising. Non-finite values (``Infinity``/``-Infinity``, which JSON's
+    non-standard literals and the valid number ``1e400`` both decode to) are
+    unusable and yield ``None`` too: ``int(inf)``/``round(inf)`` raise
+    ``OverflowError``, so that is caught alongside the type/value failures.
+    """
+    if "price_cents" in data:
+        raw = data["price_cents"]
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if "price" not in data:
+        return None
+    raw = data["price"]
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(round(float(raw) * 100))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 class LiveFetcher:
     """Real HTTP fetcher using httpx.
 
     GETs the listing URL; expects a tiny JSON document:
     ``{"price": <whole units>, "status": "active"|"ended", "ends_at": iso}``.
     ``price`` may also be given as ``price_cents``. Transport or parse failures
-    yield ``None`` (listing left unchanged) rather than raising.
+    yield ``None`` (listing left unchanged) rather than raising — and so does a
+    decoded payload that is not a JSON object or carries neither price field,
+    so a bad upstream body can never fabricate a price or 500 the request.
     """
 
     def __init__(self, client=None, timeout: float = 10.0):
@@ -207,10 +240,14 @@ class LiveFetcher:
             data = json.loads(resp.text)
         except Exception:
             return None
-        if "price_cents" in data:
-            price_cents = int(data["price_cents"])
-        else:
-            price_cents = int(round(float(data.get("price", 0)) * 100))
+        if not isinstance(data, dict):
+            # A list/string/number/null body is not a listing document.
+            return None
+        price_cents = _coerce_price_cents(data)
+        if price_cents is None:
+            # No usable price ("{}", ``null``/``bool``, non-numeric): no data,
+            # rather than a fabricated 0 that would fire a bogus price drop.
+            return None
         return {
             "price_cents": price_cents,
             "status": str(data.get("status", listing["status"])),
