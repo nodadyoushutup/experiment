@@ -10,9 +10,9 @@ Covers the four contracts the live fetcher adds on top of the seeded stub:
    onto the seeded row shape (``id:int``, ``title:str``, ``url:str``,
    ``price:float``, ``ends_at:str|None``) with a stdlib ``urllib`` transport
    monkeypatched at ``app.fetchers.urlopen`` (no network).
-3. **Failure handling** — transport errors, non-200 statuses, and malformed
-   JSON surface as a single non-crashing
-   :class:`~app.fetchers.FetchError`.
+3. **Failure handling** — transport errors, non-200 statuses, malformed JSON,
+   and prices that parse to a non-finite float (``nan``/``inf``) surface as a
+   single non-crashing :class:`~app.fetchers.FetchError`.
 4. **Live-mode config validation** — ``load_config`` and ``get_fetcher`` both
    reject ``live`` mode when the marketplace URL or key is missing.
 
@@ -34,6 +34,7 @@ from app.fetchers import (
     LiveFetcher,
     SeededFetcher,
     get_fetcher,
+    normalize_row,
 )
 
 #: Base URL / key handed to every live config in this module.
@@ -242,6 +243,75 @@ def test_live_fetcher_non_array_payload_is_fetch_error(monkeypatch):
     )
     with pytest.raises(FetchError):
         get_fetcher(live_config()).fetch()
+
+
+@pytest.mark.parametrize(
+    "price_row",
+    [
+        {"price": "nan"},
+        {"price": "NaN"},
+        {"price": "inf"},
+        {"price": "-inf"},
+        {"price": "Infinity"},
+        {"price": "-Infinity"},
+        {"price": "1e400"},
+        {"price": float("nan")},
+        {"price": float("inf")},
+        {"price_cents": "inf"},
+        {"price_cents": float("inf")},
+    ],
+    ids=[
+        "nan",
+        "NaN",
+        "inf",
+        "-inf",
+        "Infinity",
+        "-Infinity",
+        "1e400",
+        "native-nan",
+        "native-inf",
+        "cents-inf",
+        "cents-native-inf",
+    ],
+)
+def test_normalize_row_rejects_non_finite_price(price_row):
+    """``nan``/``inf`` parse, but are as malformed as ``"abc"``: ``FetchError``.
+
+    Downstream cent conversion (``int(round(price * 100))``) cannot represent a
+    non-finite float, so ``_as_price`` rejects it at the boundary rather than
+    letting an ``OverflowError``/``ValueError`` escape at sweep time and
+    silently stop the listing updating.
+    """
+    with pytest.raises(FetchError):
+        normalize_row({"id": 1, **price_row})
+
+
+def test_normalize_row_keeps_finite_prices():
+    """Finite prices are untouched: strings and native numbers still convert."""
+    assert normalize_row({"id": 1, "price": "12.5"})["price"] == 12.5
+    assert normalize_row({"id": 1, "price": 3})["price"] == 3.0
+
+
+def test_live_fetcher_non_finite_price_is_fetch_error(monkeypatch):
+    """A live feed row with a non-finite price fails the whole fetch cleanly."""
+    payload = {
+        "listings": [
+            {
+                "id": 1,
+                "title": "Ghost lot",
+                "url": "https://market.test/l/1",
+                "price": "nan",
+                "ends_at": None,
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        "app.fetchers.urlopen",
+        lambda request, timeout=None: FakeResponse(payload),
+    )
+    with pytest.raises(FetchError) as excinfo:
+        get_fetcher(live_config()).fetch()
+    assert "not finite" in str(excinfo.value)
 
 
 def test_fetch_error_is_runtime_but_not_config_error():
