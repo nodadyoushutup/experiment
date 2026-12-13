@@ -40,6 +40,7 @@ from flask import (
 
 import app.models as models
 from app.alerts import AlertDeliverer
+from app.clock import iso as clock_iso
 from app.db import MAX_SQLITE_INT, current_period
 from app.sweep import SweepWorker, make_fetcher, parse_iso
 
@@ -91,16 +92,25 @@ def _parse_price(raw: str | None) -> int | None:
 
 
 def _parse_ends_at(raw: str | None) -> str | None:
-    """Normalize an ``ends_at`` form field to UTC ISO-8601; ``None`` when blank."""
+    """Normalize an ``ends_at`` form field to the stored UTC form; ``None`` when blank.
+
+    The tolerant parser accepts the three shapes a user can submit — a naive
+    ``datetime-local`` value (read as UTC), a ``Z``-suffixed value, and an
+    explicit offset (``+02:00``) — and the parsed instant is re-rendered
+    through the clock so what is stored is always the canonical
+    ``%Y-%m-%dT%H:%M:%SZ`` UTC form (microseconds dropped). Text that does not
+    parse is returned as typed, so ``_validate_listing`` can flag it and the
+    error re-render can echo it back.
+    """
     if raw is None:
         return None
     raw = raw.strip().replace(" ", "T")
-    # ``datetime-local`` inputs give naive values — treat them as UTC.
-    if raw and "T" in raw and not raw.endswith("Z"):
-        raw = raw + "Z"
     if not raw:
         return None
-    return raw
+    parsed = parse_iso(raw)
+    if parsed is None:
+        return raw
+    return clock_iso(parsed)
 
 
 def _listing_form_fields() -> dict:

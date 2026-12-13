@@ -236,6 +236,104 @@ def test_listing_create_valid_redirects_to_detail(client, conn, workspace_id):
     assert "Seiko SKX007" in _body(detail)
 
 
+def test_listing_create_accepts_offset_ends_at(client, conn):
+    """An offset-form ``ends_at`` is accepted and stored in canonical UTC form."""
+    response = client.post(
+        "/listings",
+        data={
+            "title": "Offset zero",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/OFF0",
+            "price": "10.00",
+            "ends_at": "2025-06-20T18:00:00+00:00",
+        },
+    )
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    listing_id = int(location.rstrip("/").rsplit("/", 1)[-1])
+    row = models.get_listing(conn, listing_id)
+    assert row is not None
+    assert row["ends_at"] == "2025-06-20T18:00:00Z"
+
+
+def test_listing_create_offset_ends_at_shifts_instant(client, conn):
+    """A non-zero offset shifts the stored instant to the same moment in UTC."""
+    response = client.post(
+        "/listings",
+        data={
+            "title": "Offset two",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/OFF2",
+            "price": "10.00",
+            "ends_at": "2025-06-20T18:00:00+02:00",
+        },
+    )
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    listing_id = int(location.rstrip("/").rsplit("/", 1)[-1])
+    row = models.get_listing(conn, listing_id)
+    assert row is not None
+    assert row["ends_at"] == "2025-06-20T16:00:00Z"
+
+
+def test_listing_create_naive_ends_at_is_read_as_utc(client, conn):
+    """A naive ``datetime-local`` value is still stored as UTC ``Z`` form."""
+    response = client.post(
+        "/listings",
+        data={
+            "title": "Naive ends",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/NAIVE",
+            "price": "10.00",
+            "ends_at": "2025-06-20T18:00",
+        },
+    )
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    listing_id = int(location.rstrip("/").rsplit("/", 1)[-1])
+    row = models.get_listing(conn, listing_id)
+    assert row is not None
+    assert row["ends_at"] == "2025-06-20T18:00:00Z"
+
+
+def test_listing_create_fractional_ends_at_truncated_to_seconds(client, conn):
+    """Fractional seconds are accepted and stored at second precision."""
+    response = client.post(
+        "/listings",
+        data={
+            "title": "Fractional ends",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/FRAC",
+            "price": "10.00",
+            "ends_at": "2025-06-20T18:00:00.500Z",
+        },
+    )
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    listing_id = int(location.rstrip("/").rsplit("/", 1)[-1])
+    row = models.get_listing(conn, listing_id)
+    assert row is not None
+    assert row["ends_at"] == "2025-06-20T18:00:00Z"
+
+
+def test_listing_create_garbage_ends_at_rerenders_with_error(client, conn, workspace_id):
+    """An unparseable ``ends_at`` re-renders the form (200) and stores nothing."""
+    before = models.count_listings(conn, workspace_id)
+    response = client.post(
+        "/listings",
+        data={
+            "title": "Bad timestamp",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/BADTS",
+            "price": "10.00",
+            "ends_at": "garbage",
+        },
+    )
+    assert response.status_code == 200
+    assert "Ends at is not a valid timestamp." in _body(response)
+    assert models.count_listings(conn, workspace_id) == before
+
+
 def test_listing_create_invalid_rerenders_form_with_errors(client, conn, workspace_id):
     """An invalid ``POST /listings`` re-renders the form (200) and stores nothing."""
     before = models.count_listings(conn, workspace_id)
@@ -447,6 +545,28 @@ def test_listing_update_valid_redirects_to_detail(client, conn, workspace_id, in
     detail = client.get(f"/listings/{listing_id}")
     assert detail.status_code == 200
     assert "New title" in _body(detail)
+
+
+def test_listing_update_normalizes_offset_ends_at(client, conn, insert_listing, now):
+    """``POST /listings/<id>`` stores an offset-form ``ends_at`` as canonical UTC."""
+    listing_id = insert_listing(
+        title="Old title", url="https://ebay.test/i/OLD", price_cents=10000
+    )
+    response = client.post(
+        f"/listings/{listing_id}",
+        data={
+            "title": "Old title",
+            "marketplace": "ebay",
+            "url": "https://ebay.test/i/OLD",
+            "price": "100.00",
+            "ends_at": "2025-06-20T18:00:00+02:00",
+        },
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"/listings/{listing_id}"
+
+    row = models.get_listing(conn, listing_id)
+    assert row["ends_at"] == "2025-06-20T16:00:00Z"
 
 
 def test_listing_update_invalid_rerenders_form_with_errors(
