@@ -164,8 +164,13 @@ def check_watches() -> dict:
 
 
 @bp.post("/check")
+@bp.post("/check/")
 def check_all_watches():
-    """Re-check every active watch now (``POST /api/watches/check``)."""
+    """Re-check every active watch now.
+
+    Served at both ``POST /api/watches/check`` and its trailing-slash alias
+    ``POST /api/watches/check/``.
+    """
     return jsonify(check_watches())
 
 
