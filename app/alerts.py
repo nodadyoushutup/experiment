@@ -542,8 +542,6 @@ def delete_alert(alert_id: int):
     Missing or already-dismissed ids return 404. Success returns 200 with the
     updated alert JSON (``dismissed_at`` set).
     """
-    from datetime import datetime, timezone
-
     conn = current_app.db_conn
     row = conn.execute(
         "SELECT * FROM watch_alert WHERE id = ? AND dismissed_at IS NULL",
@@ -551,7 +549,7 @@ def delete_alert(alert_id: int):
     ).fetchone()
     if row is None:
         return jsonify({"error": f"alert {alert_id} not found"}), 404
-    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    stamp = current_app.now_iso_fn()
     conn.execute(
         "UPDATE watch_alert SET dismissed_at = ? WHERE id = ?",
         (stamp, alert_id),
@@ -632,7 +630,7 @@ def dismiss_alerts():
             ids.append(value)
 
     conn = current_app.db_conn
-    stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    stamp = current_app.now_iso_fn()
     dismissed: list[int] = []
     missing: list[int] = []
     for alert_id in ids:
