@@ -110,6 +110,9 @@ def _listing_form_fields() -> dict:
         "title": form.get("title", "").strip(),
         "marketplace": form.get("marketplace", "").strip(),
         "url": form.get("url", "").strip(),
+        # The raw text, so an error re-render can put it back in the price
+        # input; ``price_cents`` below stays the parsed value for the models.
+        "price": form.get("price", "").strip(),
         "price_cents": _parse_price(form.get("price")),
         "ends_at": _parse_ends_at(form.get("ends_at")),
         "notes": form.get("notes", "").strip(),
