@@ -20,10 +20,10 @@ ENV/
 htmlcov/
 
 # Local environment configuration
-# `.env` and `.env.example` are committed with safe development defaults
-# (README ground rule 2); any other local override stays ignored.
+# `.env.example` documents BIDWATCH_* keys. Live `.env` is unused —
+# Archentic workspace runtime env is the source of truth.
+.env
 .env.*
-!.env
 !.env.example
 
 # Local SQLite databases (incl. the bidwatch fallback DB)

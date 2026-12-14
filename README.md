@@ -50,26 +50,22 @@ that condition.
 
 - A `Dockerfile` builds the app; **GitHub Actions builds the image and pushes
   it to GHCR**. The image is the artifact the human will run.
-- The repo ships a **docker compose file** and a **`.env` file** that run the
-  image. The compose file always uses the latest image build when you
-  `down`/`up` (pull-based, not rebuild-based).
-- The app may be configured via environment variables; keep `.env` as the
-  single place for runtime configuration.
-- **`.env` is committed to the repo**, like everything else. Secrets exposure
-  is acceptable for this experiment — this repo never leaves this machine and
-  keys are expected to be cycled eventually. Do not add a secrets store, a
-  secret manager, or gitignore the env file "to be safe." The goal is that the
-  human can simply `git pull` where the code lives, then `compose up` /
-  `compose down` and watch the thing.
+- The repo ships a **docker compose file** that runs the published image
+  (pull-based `down`/`up`). Image Dockerfile defaults cover `BIDWATCH_*`.
+- Runtime configuration for Archentic/SDLC deploys lives in the **workspace
+  runtime env** (Aegra `.environment/env`), not a repo `.env`. Compose for
+  humans uses image defaults plus optional host `BIDWATCH_*` overrides.
+- [`.env.example`](.env.example) documents every `BIDWATCH_*` key (DESIGN.md
+  §6). Do not reintroduce a committed live `.env`.
 
 ### 3. How the AI works (and does not work)
 
-- The AI **never starts the app**. No `docker compose up`, no long-running
-  dev server. Starting containers is a human step that happens at the end,
-  when the human is satisfied.
-- The AI works **exclusively with code edits and unit tests** — run the test
-  suite in a proper local environment (venv for Python, node for JS) as part
-  of the build loop. That is the entire verification loop.
+- In-repo verification stays **code edits + unit tests** (venv/pytest). Do not
+  start a long-running local dev server from the agent shell for day-to-day
+  coding.
+- **Deploy** (build/run the container with workspace runtime env) is owned by
+  Archentic SDLC via Docker MCP after merge — not by ad-hoc `compose up` in
+  this checkout. Humans may still `compose pull && up` using image defaults.
 - Source may be mounted into the running container via compose volume mounts,
   so a human restarting containers sees code changes without a rebuild. Keep
   that in mind when wiring the compose file — but do not rely on it to
@@ -78,9 +74,9 @@ that condition.
 ## Configuration
 
 All runtime configuration is environment variables (`BIDWATCH_*`); the full
-table with defaults is [DESIGN.md §6](DESIGN.md) and the commented, committed
-reference is [`.env.example`](.env.example) (the live stack reads `.env`). The
-the alert-delivery knob added for webhook support:
+table with defaults is [DESIGN.md §6](DESIGN.md) and the commented reference is
+[`.env.example`](.env.example). Live values for Archentic deploys come from the
+workspace runtime env. Webhook support:
 
 | Variable | Default | Behavior |
 |---|---|---|
@@ -175,8 +171,8 @@ The project is complete when the repo contains:
 - A **Dockerfile** producing a working image.
 - A **GitHub Actions workflow** that builds the image and publishes it to
   **GHCR** on pushes to the tracked branch.
-- A **docker-compose** file + **`.env`** that run the published image
-  (latest image on up, config via environment).
+- A **docker-compose** file that runs the published image (latest on up;
+  config via image defaults / host env / Archentic workspace env).
 
 Every deliverable maps to a stage of the plan recorded in
 [DESIGN.md](DESIGN.md) (product/stack decision → scaffold → tests → Dockerfile
