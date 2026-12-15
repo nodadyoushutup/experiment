@@ -292,6 +292,12 @@ def _include_dismissed_arg() -> tuple[bool, tuple | None]:
     return None, (jsonify({"errors": ["include_dismissed must be 1, 0, true, or false"]}), 400)
 
 
+#: The alert ``type`` vocabulary shared by every alert read endpoint. An
+#: unknown value matches no rows: the list and summary endpoints report an
+#: empty result and ``GET /api/alerts/<id>`` answers ``404``.
+ALERT_TYPES = ("price_drop", "ending_soon")
+
+
 def _type_arg() -> str:
     """Read the optional ``type`` query param, defaulting to ``ending_soon``."""
     return (request.args.get("type") or "").strip().lower() or "ending_soon"
@@ -379,7 +385,7 @@ def list_alerts():
     if alert_type == "price_drop":
         alerts, total = _price_drop_query(filters, [])
         return jsonify({"alerts": alerts, "total": total})
-    if alert_type != "ending_soon":
+    if alert_type not in ALERT_TYPES:
         return jsonify({"alerts": [], "total": 0})
     since = filters["since"]
     until = filters["until"]
@@ -572,7 +578,7 @@ def alert_summary(conn, filters: dict) -> dict:
     are rejected with a 400 before counting) — it does not change the counts.
     """
     alert_type = filters["type"]
-    if alert_type not in ("price_drop", "ending_soon"):
+    if alert_type not in ALERT_TYPES:
         # Unknown type matches no rows: zeros, no error.
         return {"total": 0, "active": 0, "dismissed": 0, "by_type": {}}
 
@@ -819,13 +825,19 @@ def get_alert(alert_id: int):
     """Return a single persisted alert by id (same shape as ``GET /api/alerts``).
 
     ``?type=price_drop`` selects a ``watch_alert`` row serialized with
-    :func:`_alert_json`; anything else selects an ending-soon ``watch`` row
-    serialized with :func:`_ending_soon_alert_json`. The ``type`` value is
-    matched case-insensitively (see :func:`_type_arg`). A missing id is a
-    ``404`` with ``{"error": "alert not found"}``.
+    :func:`_alert_json`; ``?type=ending_soon`` (the default) selects an
+    ending-soon ``watch`` row serialized with
+    :func:`_ending_soon_alert_json`. The ``type`` value is matched
+    case-insensitively (see :func:`_type_arg`); a value outside
+    :data:`ALERT_TYPES` is treated as "no such alert" and is a ``404`` with
+    ``{"error": "alert not found"}``, matching the list and summary reads,
+    where an unknown type matches no rows. A missing id is the same ``404``.
     """
     conn = current_app.db_conn
     alert_type = _type_arg()
+    if alert_type not in ALERT_TYPES:
+        # Unknown type matches no rows, exactly like the list/summary reads.
+        return jsonify({"error": "alert not found"}), 404
     if alert_type == "price_drop":
         row = conn.execute(
             "SELECT * FROM watch_alert WHERE id = ?", (alert_id,)
