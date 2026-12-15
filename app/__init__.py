@@ -418,6 +418,19 @@ def create_app(overrides: dict | None = None, *, config: dict | None = None) -> 
             return resp
         return error
 
+    # -- 500 (JSON for the API, Flask default elsewhere) -----------------
+    # Completes the JSON error contract for /api/* (404, 405, 500): an
+    # unhandled exception answers with {"error": ...} instead of Flask's
+    # HTML page. The exception text is logged, never sent to the client.
+    @app.errorhandler(500)
+    def internal_server_error(error):
+        """Unhandled failure: JSON 500 for the API, Flask's page elsewhere."""
+        if request.path.startswith("/api/") or request.path == "/api":
+            original = getattr(error, "original_exception", None)
+            app.logger.error("500: %s", original or error)
+            return jsonify({"error": "internal server error"}), 500
+        return error
+
     # -- sweep autostart (opt-in via BIDWATCH_SWEEP_AUTOSTART) -----------
     if config.get("SWEEP_AUTOSTART", False):
         app.sweep_thread = start_sweep_thread(app)

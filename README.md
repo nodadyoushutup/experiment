@@ -120,8 +120,10 @@ error.
 Every `/api` route the app registers. All routes also answer at a trailing-slash
 alias (e.g. `/api/watches/`). Bodies and errors are JSON; error
 bodies carry `error` (single message) or `errors` (list). Unknown `/api/*`
-paths return `404 {"error": "not found"}` and unsupported methods
-`405 {"error": "method not allowed"}`. Each entry is `METHOD path` — behavior —
+paths return `404 {"error": "not found"}`, unsupported methods
+`405 {"error": "method not allowed"}`, and an unhandled server error
+`500 {"error": "internal server error"}` (HTML routes keep the default error
+page). Each entry is `METHOD path` — behavior —
 status codes.
 
 ### Health
