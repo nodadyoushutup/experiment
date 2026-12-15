@@ -333,12 +333,45 @@ def insert_outbox(
 
 
 def outbox_entries(
-    conn: sqlite3.Connection, workspace_id: int, limit: int = 50
+    conn: sqlite3.Connection,
+    workspace_id: int,
+    limit: int = 50,
+    offset: int = 0,
+    status: str | None = None,
 ) -> list[sqlite3.Row]:
+    """Outbox rows for *workspace_id*, newest first (``created_at DESC, id DESC``).
+
+    ``status`` optionally restricts to one delivery status; ``limit``/``offset``
+    page the matching rows.
+    """
+    where = ["workspace_id = ?"]
+    params: list[object] = [workspace_id]
+    if status is not None:
+        where.append("status = ?")
+        params.append(status)
     return conn.execute(
-        "SELECT * FROM outbox WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
-        (workspace_id, limit),
+        f"SELECT * FROM outbox WHERE {' AND '.join(where)} "
+        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
     ).fetchall()
+
+
+def count_outbox_entries(
+    conn: sqlite3.Connection, workspace_id: int, status: str | None = None
+) -> int:
+    """Count outbox rows for *workspace_id*, optionally filtered by ``status``.
+
+    Mirrors :func:`count_listings`: ``SELECT COUNT(*) AS n`` then ``row["n"]``.
+    """
+    where = ["workspace_id = ?"]
+    params: list[object] = [workspace_id]
+    if status is not None:
+        where.append("status = ?")
+        params.append(status)
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM outbox WHERE {' AND '.join(where)}", params
+    ).fetchone()
+    return row["n"]
 
 
 def usage_row(conn: sqlite3.Connection, workspace_id: int, period: str):

@@ -157,6 +157,7 @@ are normalized to UTC, and `since`/`until` are compared as instants.
 - `POST /api/alerts/restore` — bulk-restore; body `{"ids": [...]}`; reports `restored`, `ids`, `missing`. 200, 400.
 - `GET /api/alerts/summary` — alert counts by active/dismissed and type; same filters as the list, including `include_dismissed` (validated only — bad values are a 400; soft-dismissed rows always count toward `total`). 200, 400.
 - `GET /api/alerts/export.csv` — price-drop alerts as a `text/csv` attachment (`alerts.csv`), oldest first; accepts `watch_id`, `since`, `until`, `include_dismissed`. 200, 400.
+- `GET /api/alerts/outbox` — the local delivery outbox: every alert the pipeline sent, newest first, with its `channel`, `status` (`sent`/`error`), stored `error` text and JSON `payload`. Query: `limit` (default 50, max 100), `offset`, `status`. Returns `entries` and `total`. 200, 400.
 
 ## Deliverables
 
