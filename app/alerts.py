@@ -425,10 +425,15 @@ def export_alerts_csv():
     Reuses the ``GET /api/alerts`` filter parsing: the optional ``watch_id``,
     ``since``, ``until`` and ``include_dismissed`` arguments behave exactly as
     they do for the listing endpoint, and a bad value is ``400`` with an
-    ``errors`` list. The response is a ``text/csv`` attachment named
-    ``alerts.csv``; a filter that matches nothing still returns ``200`` with
-    just the header row. ``since``/``until`` are normalized to UTC instants
-    before the comparison.
+    ``errors`` list. The ``sort`` (``created_at`` default, or ``price``),
+    ``order`` (``asc``/``desc``), ``limit`` (max 100) and ``offset`` arguments
+    are applied here too, so the dump can be reordered or paged. With no
+    parameters the export stays an *unpaged* oldest-first dump — unlike
+    ``GET /api/alerts``, which defaults to ``limit`` 50 — and its body is
+    unchanged by the sort/paging support. The response is a ``text/csv``
+    attachment named ``alerts.csv``; a filter that matches nothing still
+    returns ``200`` with just the header row. ``since``/``until`` are
+    normalized to UTC instants before the comparison.
     """
     filters, filter_err = _price_drop_filter_args()
     if filter_err is not None:
@@ -437,6 +442,28 @@ def export_alerts_csv():
     since = filters["since"]
     until = filters["until"]
     include_dismissed = filters["include_dismissed"]
+
+    # Compatibility rule: ``sort`` picks the column and ``order`` is honoured
+    # only when the caller actually sent it. ``_price_drop_filter_args`` parses
+    # and validates both, but defaults ``order`` to "desc" for the listing
+    # endpoint; that default must not leak into this endpoint's documented
+    # oldest-first dump, so a paramless export (and one that only names a sort
+    # column) keeps ``direction = "ASC"`` and its body stays byte-identical.
+    sort_column = "new_price" if filters["sort"] == "price" else "created_at"
+    direction = (
+        "DESC" if "order" in request.args and filters["order"] == "desc" else "ASC"
+    )
+    # Paging is opt-in and never truncates the default dump: a limit pages
+    # with ``LIMIT ? OFFSET ?``, a lone non-zero offset offsets with SQLite's
+    # "no limit" spelling ``LIMIT -1``, and supplying neither adds no clause.
+    paging_sql = ""
+    paging_params: list[object] = []
+    if filters["limit"] is not None:
+        paging_sql = " LIMIT ? OFFSET ?"
+        paging_params = [filters["limit"], filters["offset"]]
+    elif filters["offset"]:
+        paging_sql = " LIMIT -1 OFFSET ?"
+        paging_params = [filters["offset"]]
 
     conn = current_app.db_conn
     where = ["1=1"] if include_dismissed else ["dismissed_at IS NULL"]
@@ -453,13 +480,14 @@ def export_alerts_csv():
     where_sql = " AND ".join(where)
     rows = conn.execute(
         f"SELECT * FROM watch_alert WHERE {where_sql} "
-        "ORDER BY created_at ASC, id ASC",
-        params,
+        f"ORDER BY {sort_column} {direction}, id {direction}{paging_sql}",
+        [*params, *paging_params],
     ).fetchall()
 
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    # Fixed header row: one data row per alert, oldest (created_at) first.
+    # Fixed header row: one data row per alert, ordered per ``sort``/``order``
+    # (oldest ``created_at`` first when the request asks for neither).
     writer.writerow(
         ["id", "watch_id", "old_price", "new_price", "dismissed", "created_at"]
     )
