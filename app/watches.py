@@ -652,13 +652,18 @@ def list_watch_alerts(watch_id: int):
 def check_watch(watch_id: int):
     """Fetch the watch's price now; alert only on a real (strict) drop.
 
-    The response always carries an ``alert`` key: the stored alert payload when
-    the fetched price is strictly below ``target_price``, else ``None``.
+    An unknown watch is ``404``; an inactive watch (``active = 0``) is refused
+    with ``409`` before the fetcher is built, so a deactivated watch is never
+    re-priced and can never raise a new price-drop alert. Otherwise the
+    response always carries an ``alert`` key: the stored alert payload when the
+    fetched price is strictly below ``target_price``, else ``None``.
     """
     conn = current_app.db_conn
     watch = models.get_watch(conn, watch_id)
     if watch is None:
         return jsonify({"error": f"watch {watch_id} not found"}), 404
+    if not bool(watch["active"]):
+        return jsonify({"error": f"watch {watch_id} is inactive"}), 409
 
     config = current_app.config.get("BIDWATCH", {}) or {}
     fetcher = make_fetcher(

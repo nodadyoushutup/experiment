@@ -136,7 +136,7 @@ status codes.
 - `PATCH /api/watches/<watch_id>` — update `target_price`, `active` and/or `currency`. 200, 400, 402 (activating past the quota), 404.
 - `DELETE /api/watches/<watch_id>` — delete a watch. 204, 404.
 - `GET /api/watches/<watch_id>/alerts` — price-drop alerts for one watch. Query: `sort` (`created_at`/`price`), `order`, `limit` (default 50, max 100), `offset`, `since`, `until`, `include_dismissed` (same contract as `GET /api/alerts`). Returns `alerts` and `total`. 200, 400, 404.
-- `POST /api/watches/<watch_id>/check` — fetch the current price now, persist it, and create a price-drop alert only on a strict drop below `target_price`; response has `watch`, `price` and `alert` (null when none). 200, 404.
+- `POST /api/watches/<watch_id>/check` — fetch the current price now, persist it, and create a price-drop alert only on a strict drop below `target_price`; response has `watch`, `price` and `alert` (null when none). An inactive watch is refused. 200, 404, 409 (the watch is inactive).
 - `POST /api/watches/check` — re-check every active watch now and report the triggered ones. 200.
 - `GET /api/watches/quota` — active-watch usage: `used`, `limit`, `remaining`. 200.
 - `GET /api/watches/summary` — aggregate watchlist totals (current and target value, counts) over the same scope as the list: `active` (default `1`), `q`, `currency`, `has_current_price`. `sort`/`order`/`limit`/`offset` do not apply. 200, 400.
