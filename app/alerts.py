@@ -683,24 +683,9 @@ def dismiss_alerts():
     updated, so re-posting already-dismissed ids dismisses nothing.
     """
     body = request.get_json(silent=True)
-    if isinstance(body, dict):
-        raw_ids = body.get("ids")
-    elif isinstance(body, list):
-        raw_ids = body
-    else:
-        return jsonify({"errors": ["JSON body must be a list of ids or an object with ids"]}), 400
-    if not isinstance(raw_ids, list) or not raw_ids:
-        return jsonify({"errors": ["ids is required and must be a non-empty list"]}), 400
-    ids: list[int] = []
-    for value in raw_ids:
-        if isinstance(value, bool) or not isinstance(value, int):
-            return jsonify({"errors": ["ids must be integers"]}), 400
-        if not is_sqlite_int(value):
-            # Outside SQLite's INTEGER range: never a real row, and binding it
-            # would raise OverflowError (a 500) instead of this 400.
-            return jsonify({"errors": ["ids must be integers"]}), 400
-        if value not in ids:
-            ids.append(value)
+    ids, errors = _parse_alert_ids(body)
+    if errors:
+        return jsonify({"errors": errors}), 400
 
     conn = current_app.db_conn
     stamp = current_app.now_iso_fn()
@@ -734,17 +719,20 @@ def dismiss_alerts_slash():
 def _parse_alert_ids(body):
     """Validate a bulk-alert body; return ``(ids, errors)``.
 
-    Requires a JSON object with an ``ids`` list of unique-able integers;
-    order is preserved, duplicates collapse.
+    The body is either a bare JSON list of integer ids or a dict carrying the
+    list under ``ids``; both spellings are equivalent. Any other body, an
+    absent / non-list / empty ``ids`` value, or a non-integer entry (``bool``
+    included) yields a non-empty ``errors`` list, accumulated across entries
+    rather than aborting on the first. Order is preserved and duplicates
+    collapse.
     """
-    if not isinstance(body, dict):
-        return [], ["JSON object body required"]
-    if "ids" not in body:
-        return [], ["ids is required"]
-    raw = body.get("ids")
-    if not isinstance(raw, list):
-        return [], ["ids must be a non-empty list of integers"]
-    if not raw:
+    if isinstance(body, dict):
+        raw = body.get("ids")
+    elif isinstance(body, list):
+        raw = body
+    else:
+        return [], ["JSON body must be a list of ids or an object with ids"]
+    if not isinstance(raw, list) or not raw:
         return [], ["ids must be a non-empty list of integers"]
     ids: list[int] = []
     errors: list[str] = []
@@ -767,12 +755,13 @@ def _parse_alert_ids(body):
 def restore_alerts():
     """Restore several dismissed price-drop alerts at once.
 
-    The JSON body must hold a non-empty ``ids`` list of integers; a missing /
-    non-JSON body, an absent or empty list, or any non-integer entry is ``400``
-    with an ``errors`` list. Ids are deduped preserving first-seen order; each
-    unique id has its ``dismissed_at`` cleared and the response reports how
-    many rows changed (``restored``), the deduped ``ids``, and the ids that
-    matched nothing or were already active (``missing``).
+    The JSON body is either a list of integer alert ids or a dict carrying the
+    list under ``ids``. A missing / non-JSON body, an absent or empty list, or
+    any non-integer entry is ``400`` with an ``errors`` list. Ids are deduped
+    preserving first-seen order; each unique id has its ``dismissed_at``
+    cleared and the response reports how many rows changed (``restored``), the
+    deduped ``ids``, and the ids that matched nothing or were already active
+    (``missing``).
     """
     body = request.get_json(silent=True)
     ids, errors = _parse_alert_ids(body)

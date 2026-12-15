@@ -90,3 +90,81 @@ def test_invalid_body_returns_400_with_errors(client):
     )
     assert raw.status_code == 400
     assert isinstance(raw.get_json().get("errors"), list)
+
+
+def test_bare_list_body_restores_alert(client, monkeypatch):
+    aid = _seed(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+
+    r = client.post("/api/alerts/restore", json=[aid])
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["restored"] == 1
+    assert body["ids"] == [aid]
+    assert body["missing"] == []
+
+    visible = client.get("/api/alerts?type=price_drop").get_json()["alerts"]
+    shown = [a for a in visible if a["id"] == aid]
+    assert shown and shown[0]["dismissed_at"] is None
+
+
+def test_bare_list_and_object_body_are_equivalent(client, monkeypatch):
+    aid = _seed(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+
+    bare = client.post("/api/alerts/restore", json=[aid])
+    # Dismiss it again so the object form sees the same starting state.
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    wrapped = client.post("/api/alerts/restore", json={"ids": [aid]})
+
+    assert bare.status_code == wrapped.status_code == 200
+    assert bare.get_json() == wrapped.get_json()
+
+
+def test_bare_list_dedupes_ids_preserving_first_seen_order(client, monkeypatch):
+    aid = _seed(client, monkeypatch)
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+
+    r = client.post("/api/alerts/restore", json=[aid, aid, aid])
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["restored"] == 1
+    assert body["ids"] == [aid]
+    assert body["missing"] == []
+
+
+def test_bare_list_restore_reflected_by_watch_scoped_read_back(client, monkeypatch):
+    aid = _seed(client, monkeypatch)
+    loaded = client.get(f"/api/alerts/{aid}?type=price_drop").get_json()
+    watch_id = loaded["watch_id"]
+
+    assert client.delete(f"/api/alerts/{aid}").status_code == 200
+    r = client.post("/api/alerts/restore", json=[aid])
+    assert r.status_code == 200
+
+    listed = client.get(
+        f"/api/alerts?type=price_drop&watch_id={watch_id}"
+    ).get_json()["alerts"]
+    shown = [a for a in listed if a["id"] == aid]
+    assert shown and shown[0]["dismissed_at"] is None
+
+
+def test_bare_list_invalid_bodies_are_400_not_500(client):
+    for payload in (5, [1, "x"], []):
+        r = client.post("/api/alerts/restore", json=payload)
+        assert r.status_code == 400, payload
+        assert r.get_json()["errors"]
+
+    raw = client.post(
+        "/api/alerts/restore",
+        data='"not json"',
+        content_type="application/json",
+    )
+    assert raw.status_code == 400
+    assert raw.get_json()["errors"]
+
+
+def test_bare_list_id_outside_integer_range_400(client):
+    r = client.post("/api/alerts/restore", json=[2**63])
+    assert r.status_code == 400
+    assert r.get_json()["errors"]
