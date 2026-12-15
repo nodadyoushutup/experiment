@@ -50,7 +50,8 @@ from app.alerts import (
     _price_drop_query,
     should_fire_ending_soon,
 )
-from app.db import is_sqlite_int, utc_now_iso
+from app.clock import iso as clock_iso
+from app.db import is_sqlite_int
 from app.sweep import _notify_new_alert, make_fetcher
 
 logger = logging.getLogger(__name__)
@@ -83,9 +84,11 @@ def check_watches() -> dict:
     it twice. Ending-soon fires at most once per watch per listing end via
     ``ending_soon_notified_at``; it needs a fetched price (a price-drop alert
     row stores it), so a check that got none leaves that notification pending
-    instead of recording a placeholder or failing. Pending alerts are then
-    delivered once via ``app.alerts.deliver_pending``; a delivery failure is
-    logged but never fails the request.
+    instead of recording a placeholder or failing. The alert timestamp and the
+    ``ending_soon_notified_at`` stamp both come from the app clock seam — the
+    same ``now`` that gated the fire. Pending alerts are then delivered once
+    via ``app.alerts.deliver_pending``; a delivery failure is logged but never
+    fails the request.
     """
     conn = current_app.db_conn
     config = current_app.config.get("BIDWATCH", {}) or {}
@@ -133,7 +136,7 @@ def check_watches() -> dict:
         if notified or price_cents is None:
             continue
         if should_fire_ending_soon(new_ends, now, lead):
-            fired_at = utc_now_iso()
+            fired_at = clock_iso(now)
             row = models.insert_watch_alert(
                 conn,
                 watch_id=watch["id"],
