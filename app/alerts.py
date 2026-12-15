@@ -39,6 +39,7 @@ from enum import Enum
 
 from flask import Blueprint, current_app, jsonify, request
 
+import app.models as models
 from app.db import MAX_SQLITE_INT, current_period, is_sqlite_int
 from app.models import delivered_alerts_in_period
 
@@ -62,6 +63,29 @@ def _alert_json(row) -> dict:
         "created_at": row["created_at"],
         "dismissed_at": dismissed_at,
         "dismissed": dismissed_at is not None,
+    }
+
+
+def _outbox_entry_json(row) -> dict:
+    """Serialize an ``outbox`` row for ``GET /api/alerts/outbox``.
+
+    ``payload`` is stored as text; it is returned as parsed JSON when the stored
+    string is valid JSON, otherwise verbatim as the raw string.
+    """
+    payload = row["payload"]
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        parsed = payload
+    return {
+        "id": row["id"],
+        "alert_id": row["alert_id"],
+        "event_id": row["event_id"],
+        "channel": row["channel"],
+        "status": row["status"],
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "payload": parsed,
     }
 
 
@@ -458,6 +482,55 @@ def export_alerts_csv():
             "Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": 'attachment; filename="alerts.csv"',
         },
+    )
+
+
+@alerts_bp.get("/outbox")
+@alerts_bp.get("/outbox/")
+def list_outbox_entries():
+    """Read the local delivery outbox (``GET /api/alerts/outbox``).
+
+    Every alert the delivery pipeline sends is appended to the local ``outbox``
+    table — the always-on channel — so this endpoint is the operator's view of
+    what the app actually delivered and which deliveries failed
+    (``status='error'`` with the stored ``error`` text). Read-only and scoped to
+    the app's single workspace.
+
+    Query params: ``limit`` (default 50, 1..100) and ``offset``
+    (0..MAX_SQLITE_INT) via the shared paging parser, plus an optional
+    ``status`` filter (a non-empty value of at most 32 characters). Invalid
+    values are ``400`` with an ``errors`` list. Rows come back newest first
+    (``created_at DESC, id DESC``) as ``{"entries": [...], "total": n}``.
+    """
+    limit, offset, paging_error = _parse_paging(request.args)
+    if paging_error is not None:
+        return jsonify(paging_error[0]), paging_error[1]
+
+    status = None
+    if "status" in request.args:
+        status = (request.args.get("status") or "").strip()
+        if not status or len(status) > 32:
+            return (
+                jsonify(
+                    {
+                        "errors": [
+                            "status must be a non-empty value of at most 32 characters"
+                        ]
+                    }
+                ),
+                400,
+            )
+
+    conn = current_app.db_conn
+    workspace_id = models.get_workspace_or_404(conn)["id"]
+    if limit is None:
+        limit = 50
+    rows = models.outbox_entries(
+        conn, workspace_id, limit=limit, offset=offset, status=status
+    )
+    total = models.count_outbox_entries(conn, workspace_id, status=status)
+    return jsonify(
+        {"entries": [_outbox_entry_json(row) for row in rows], "total": int(total)}
     )
 
 
