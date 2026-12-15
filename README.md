@@ -150,7 +150,7 @@ for persisted price-drop alerts. Dismissal is a soft delete (`dismissed_at`).
 are normalized to UTC, and `since`/`until` are compared as instants.
 
 - `GET /api/alerts` — list alerts. Query: `type`, `watch_id`, `sort` (`created_at`/`price`), `order`, `limit` (default 50, max 100), `offset`, `since`, `until`, `include_dismissed`. Returns `alerts` and `total`. 200, 400.
-- `GET /api/alerts/<alert_id>` — one alert (`?type=price_drop` selects a price-drop alert; the value is matched case-insensitively). 200, 404.
+- `GET /api/alerts/<alert_id>` — one alert (`?type=price_drop` selects a price-drop alert; the value is matched case-insensitively). An unknown `type` is treated as "no such alert" (404). 200, 404.
 - `DELETE /api/alerts/<alert_id>` — dismiss one price-drop alert. 200, 404 (missing or already dismissed).
 - `PATCH /api/alerts/<alert_id>` — restore a dismissed alert; body must be `{"dismissed": false}`. 200, 400, 404.
 - `POST /api/alerts/dismiss` — bulk-dismiss; body is a list of integer ids or `{"ids": [...]}`. Idempotent. 200, 400.
