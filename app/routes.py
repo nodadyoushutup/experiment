@@ -400,6 +400,8 @@ def events():
         workspace=ws,
         events=models.workspace_events(conn, ws["id"], limit=limit, kind=kind),
         kind=kind,
+        limit=limit,
+        max_limit=MAX_SQLITE_INT,
     )
 
 
