@@ -50,6 +50,11 @@ def value_history(
 
     For each day with snapshots, the value is the sum of every listing's most
     recent snapshot price on that day (UTC).
+
+    ``taken_at`` is whole-second granularity, so two snapshots of the same
+    listing can share a timestamp; exactly one row per (listing, day) may be
+    summed or the day's total is inflated. The contributing row is the one with
+    the greatest ``(taken_at, id)`` pair — latest timestamp, newest insert.
     """
     rows = conn.execute(
         """
@@ -57,10 +62,12 @@ def value_history(
         FROM (
             SELECT s1.* FROM snapshot s1
             WHERE s1.workspace_id = ?
-              AND s1.taken_at = (
-                  SELECT MAX(s2.taken_at) FROM snapshot s2
+              AND s1.id = (
+                  SELECT s2.id FROM snapshot s2
                   WHERE s2.listing_id = s1.listing_id
                     AND date(s2.taken_at) = date(s1.taken_at)
+                  ORDER BY s2.taken_at DESC, s2.id DESC
+                  LIMIT 1
               )
         ) s
         GROUP BY day
@@ -202,8 +209,13 @@ def insert_snapshot(
 def listing_snapshots(
     conn: sqlite3.Connection, listing_id: int
 ) -> list[sqlite3.Row]:
+    """Every snapshot for a listing, oldest first.
+
+    ``taken_at`` is whole-second granularity, so same-second rows are ordered by
+    ascending ``id`` (insertion order) to keep the result deterministic.
+    """
     return conn.execute(
-        "SELECT * FROM snapshot WHERE listing_id = ? ORDER BY taken_at ASC",
+        "SELECT * FROM snapshot WHERE listing_id = ? ORDER BY taken_at ASC, id ASC",
         (listing_id,),
     ).fetchall()
 
