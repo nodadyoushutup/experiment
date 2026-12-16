@@ -175,9 +175,65 @@ def test_export_csv_header_only_when_no_matches(client):
     assert rows == [_CSV_HEADER]
 
 
-def test_export_csv_unknown_type_header_only(client):
-    rows = _csv_rows(client.get("/api/alerts/export.csv?type=bogus"))
-    assert rows == [_CSV_HEADER]
+def test_export_csv_unknown_type_header_only(client, monkeypatch):
+    """An unknown ``type`` matches no rows even when price-drop rows exist."""
+    _seed(client, monkeypatch, n=3)
+    r = client.get("/api/alerts/export.csv?type=bogus")
+    assert r.status_code == 200
+    # The body is exactly the header row: a stray data row cannot slip through.
+    assert r.get_data(as_text=True) == ",".join(_CSV_HEADER) + "\r\n"
+    assert _csv_rows(r) == [_CSV_HEADER]
+
+
+def test_export_csv_ending_soon_type_header_only(client, monkeypatch):
+    """``type=ending_soon`` is not the export's collection: header only."""
+    _seed(client, monkeypatch, n=3)
+    r = client.get("/api/alerts/export.csv?type=ending_soon")
+    assert r.status_code == 200
+    assert r.headers["Content-Type"].startswith("text/csv; charset=utf-8")
+    assert r.headers["Content-Disposition"] == 'attachment; filename="alerts.csv"'
+    assert _csv_rows(r) == [_CSV_HEADER]
+
+
+def test_export_csv_price_drop_type_is_case_insensitive(client, monkeypatch):
+    """``price_drop`` in any casing still dumps every matching row."""
+    ids = _seed(client, monkeypatch, n=2)
+    for value in ("price_drop", "PRICE_DROP", "Price_Drop"):
+        r = client.get(f"/api/alerts/export.csv?type={value}")
+        assert r.status_code == 200, value
+        rows = _csv_rows(r)
+        assert rows[0] == _CSV_HEADER, value
+        assert sorted(int(row[0]) for row in rows[1:]) == sorted(ids), value
+
+
+def test_export_csv_empty_type_defaults_to_price_drop(client, monkeypatch):
+    """An empty ``type=`` keeps the price-drop dump (default collection)."""
+    ids = _seed(client, monkeypatch, n=2)
+    r = client.get("/api/alerts/export.csv?type=")
+    assert r.status_code == 200
+    rows = _csv_rows(r)
+    assert rows[0] == _CSV_HEADER
+    assert sorted(int(row[0]) for row in rows[1:]) == sorted(ids)
+
+
+def test_export_csv_absent_type_defaults_to_price_drop(client, monkeypatch):
+    """Regression guard: no ``type`` at all still dumps price-drop rows."""
+    ids = _seed(client, monkeypatch, n=2)
+    r = client.get("/api/alerts/export.csv")
+    assert r.status_code == 200
+    rows = _csv_rows(r)
+    assert rows[0] == _CSV_HEADER
+    assert sorted(int(row[0]) for row in rows[1:]) == sorted(ids)
+
+
+def test_export_csv_unknown_type_still_validates_filters(client):
+    """An unknown ``type`` must not short-circuit filter validation."""
+    r = client.get("/api/alerts/export.csv?type=bogus&sort=bogus")
+    assert r.status_code == 400
+    assert "errors" in r.get_json()
+    r = client.get("/api/alerts/export.csv?type=bogus&offset=-1")
+    assert r.status_code == 400
+    assert "errors" in r.get_json()
 
 
 def test_export_csv_since_filter_excludes_older_rows(client, monkeypatch):
