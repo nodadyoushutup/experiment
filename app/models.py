@@ -255,14 +255,20 @@ def workspace_events(
     workspace_id: int,
     limit: int = 50,
     kind: str | None = None,
+    offset: int = 0,
 ) -> list[sqlite3.Row]:
+    """Events for *workspace_id*, newest first (``created_at DESC, id DESC``).
+
+    ``kind`` optionally restricts to one event kind; ``limit``/``offset`` page
+    the matching rows (``offset=0`` keeps the historical behavior).
+    """
     sql = "SELECT * FROM event WHERE workspace_id = ?"
     params: list = [workspace_id]
     if kind:
         sql += " AND kind = ?"
         params.append(kind)
-    sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
-    params.append(limit)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
     return conn.execute(sql, params).fetchall()
 
 
