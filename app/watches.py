@@ -75,6 +75,24 @@ def evaluate_watch(watch, price_cents) -> bool:
     )
 
 
+def _close_fetcher(fetcher) -> None:
+    """Release *fetcher* if it has a ``close``; never fail the request.
+
+    The fetchers ``app.sweep.make_fetcher`` builds all release their transport
+    through ``close()`` (``LiveFetcher`` the ``httpx`` client it created), but
+    tests inject duck-typed stubs through that factory, so a missing ``close``
+    is tolerated and a raising one is logged rather than turned into a 500 —
+    the check's result is what the client asked for, not the cleanup.
+    """
+    close = getattr(fetcher, "close", None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception:  # pragma: no cover - release is best-effort
+        logger.exception("fetcher close failed")
+
+
 def check_watches() -> dict:
     """Refresh every active watch's price and report the triggered ones.
 
@@ -88,7 +106,9 @@ def check_watches() -> dict:
     ``ending_soon_notified_at`` stamp both come from the app clock seam — the
     same ``now`` that gated the fire. Pending alerts are then delivered once
     via ``app.alerts.deliver_pending``; a delivery failure is logged but never
-    fails the request.
+    fails the request. The fetcher is released before delivery, on the success
+    and the failure path alike, and a release failure is logged rather than
+    turned into a 500 — the alerts still go out.
     """
     conn = current_app.db_conn
     config = current_app.config.get("BIDWATCH", {}) or {}
@@ -105,52 +125,58 @@ def check_watches() -> dict:
     rows = models.list_active_watches(conn)
     triggered: list[dict] = []
     ending_soon: list[dict] = []
-    for watch in rows:
-        result = fetcher.fetch(_fetchable(watch))
-        price_cents = None if not result or result.get("price_cents") is None else int(result["price_cents"])
-        if price_cents is not None and not is_sqlite_int(price_cents):
-            # A fetched price past SQLite's INTEGER bound cannot be bound into
-            # ``current_price_cents`` (``sqlite3.OverflowError`` — a 500); treat
-            # it like a missing price and keep the existing "no price" handling.
-            price_cents = None
-        new_ends = None if not result else result.get("ends_at")
-        if new_ends is None:
-            new_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
-        old_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
-        notified = (
-            watch["ending_soon_notified_at"]
-            if "ending_soon_notified_at" in watch.keys()
-            else None
-        )
-        if new_ends != old_ends:
-            notified = None
-        conn.execute(
-            "UPDATE watch SET current_price_cents = ?, ends_at = ?, "
-            "ending_soon_notified_at = ? WHERE id = ?",
-            (price_cents, new_ends, notified, watch["id"]),
-        )
-        if evaluate_watch(watch, price_cents):
-            triggered.append({"id": watch["id"], "item_name": _item_name(watch)})
-            conn.execute("UPDATE watch SET active = 0 WHERE id = ?", (watch["id"],))
-            continue
-        if notified or price_cents is None:
-            continue
-        if should_fire_ending_soon(new_ends, now, lead):
-            fired_at = clock_iso(now)
-            row = models.insert_watch_alert(
-                conn,
-                watch_id=watch["id"],
-                old_price=None,
-                new_price=price_cents / 100.0,
-                created_at=fired_at,
+    try:
+        for watch in rows:
+            result = fetcher.fetch(_fetchable(watch))
+            price_cents = None if not result or result.get("price_cents") is None else int(result["price_cents"])
+            if price_cents is not None and not is_sqlite_int(price_cents):
+                # A fetched price past SQLite's INTEGER bound cannot be bound
+                # into ``current_price_cents`` (``sqlite3.OverflowError`` — a
+                # 500); treat it like a missing price and keep the existing
+                # "no price" handling.
+                price_cents = None
+            new_ends = None if not result else result.get("ends_at")
+            if new_ends is None:
+                new_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
+            old_ends = watch["ends_at"] if "ends_at" in watch.keys() else None
+            notified = (
+                watch["ending_soon_notified_at"]
+                if "ending_soon_notified_at" in watch.keys()
+                else None
             )
-            _notify_new_alert(row)
+            if new_ends != old_ends:
+                notified = None
             conn.execute(
-                "UPDATE watch SET ending_soon_notified_at = ? WHERE id = ?",
-                (fired_at, watch["id"]),
+                "UPDATE watch SET current_price_cents = ?, ends_at = ?, "
+                "ending_soon_notified_at = ? WHERE id = ?",
+                (price_cents, new_ends, notified, watch["id"]),
             )
-            ending_soon.append({"id": watch["id"], "item_name": _item_name(watch)})
-    conn.commit()
+            if evaluate_watch(watch, price_cents):
+                triggered.append({"id": watch["id"], "item_name": _item_name(watch)})
+                conn.execute("UPDATE watch SET active = 0 WHERE id = ?", (watch["id"],))
+                continue
+            if notified or price_cents is None:
+                continue
+            if should_fire_ending_soon(new_ends, now, lead):
+                fired_at = clock_iso(now)
+                row = models.insert_watch_alert(
+                    conn,
+                    watch_id=watch["id"],
+                    old_price=None,
+                    new_price=price_cents / 100.0,
+                    created_at=fired_at,
+                )
+                _notify_new_alert(row)
+                conn.execute(
+                    "UPDATE watch SET ending_soon_notified_at = ? WHERE id = ?",
+                    (fired_at, watch["id"]),
+                )
+                ending_soon.append({"id": watch["id"], "item_name": _item_name(watch)})
+        conn.commit()
+    finally:
+        # A live fetcher holds an ``httpx`` connection pool; release it here so
+        # neither the price pass nor a delivery pass leaks one.
+        _close_fetcher(fetcher)
 
     try:
         from app.alerts import deliver_pending
@@ -656,7 +682,10 @@ def check_watch(watch_id: int):
     with ``409`` before the fetcher is built, so a deactivated watch is never
     re-priced and can never raise a new price-drop alert. Otherwise the
     response always carries an ``alert`` key: the stored alert payload when the
-    fetched price is strictly below ``target_price``, else ``None``.
+    fetched price is strictly below ``target_price``, else ``None``. The
+    fetcher is released once its single price has been read — on the
+    price-found and the price-missing path alike — and a release failure is
+    logged rather than turned into a 500.
     """
     conn = current_app.db_conn
     watch = models.get_watch(conn, watch_id)
@@ -672,7 +701,12 @@ def check_watch(watch_id: int):
         clock=current_app.now_fn,
     )
     target_price = float(watch["target_price"])
-    price = _current_price(fetcher, watch)
+    try:
+        price = _current_price(fetcher, watch)
+    finally:
+        # The fetcher is only needed for this one price; a live one owns an
+        # ``httpx`` pool that must not outlive the request (either path).
+        _close_fetcher(fetcher)
     if price is not None and not is_sqlite_int(int(round(price * 100))):
         # A fetched price past SQLite's INTEGER bound cannot be bound into
         # ``current_price_cents`` (``sqlite3.OverflowError`` — a 500), so treat

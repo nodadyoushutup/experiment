@@ -79,7 +79,27 @@ class Fetcher(Protocol):
         ...
 
 
-class NoopFetcher:
+class _ClosableFetcher:
+    """Mixin for fetchers that own no transport, but are released like one.
+
+    Call sites release the fetcher ``make_fetcher`` handed them without knowing
+    which mode it is (``try``/``finally`` + ``close()``, or a ``with`` block), so
+    the offline fetchers carry the same lifecycle surface as
+    :class:`LiveFetcher` while having nothing to release.
+    """
+
+    def close(self) -> None:
+        """No-op: this fetcher owns no transport to release."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+class NoopFetcher(_ClosableFetcher):
     """Fetcher that always reports "no data" (listing left unchanged).
 
     The worker still records a snapshot of the listing's current state and
@@ -93,7 +113,7 @@ class NoopFetcher:
 # ---------------------------------------------------------------- seeded
 
 
-class SeededFetcher:
+class SeededFetcher(_ClosableFetcher):
     """Deterministic fake fetcher: pure function of (listing id, index, seed).
 
     The per-listing fetch counter lives on the instance, so the scripted
@@ -227,11 +247,35 @@ class LiveFetcher:
     yield ``None`` (listing left unchanged) rather than raising — and so does a
     decoded payload that is not a JSON object or carries neither price field,
     so a bad upstream body can never fabricate a price or 500 the request.
+
+    Lifecycle: ``close()`` releases only the client this fetcher created
+    itself — a caller-injected client belongs to the caller and is never
+    closed — and the fetcher also works as a context manager.
     """
 
     def __init__(self, client=None, timeout: float = 10.0):
         self.timeout = timeout
         self._client = client
+        self._owns_client = client is None
+
+    def close(self) -> None:
+        """Release the lazily created HTTP client, if this fetcher owns it.
+
+        Idempotent: the client is taken off the instance first, so a second
+        call (or a call after nothing was ever fetched) is a no-op. An
+        injected client is the caller's transport and is deliberately left
+        open. A later ``fetch()`` may lazily build a fresh owned client.
+        """
+        client, self._client = self._client, None
+        if client is not None and self._owns_client:
+            client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
 
     def fetch(self, listing) -> FetchResult | None:
         client = self._client
