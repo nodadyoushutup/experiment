@@ -553,7 +553,10 @@ def list_watches_filtered(
     ``app.alerts._parse_since_until``, and ``None`` leaves the column
     unfiltered. ``sort`` / ``order`` must already
     be validated by the caller (whitelist only — never raw SQL fragments).
-    ``limit`` / ``offset`` paginate after ordering when ``limit`` is set.
+    ``limit`` / ``offset`` paginate after ordering. A ``limit`` pages with
+    ``LIMIT ? OFFSET ?``; a lone non-zero ``offset`` skips that many rows with
+    SQLite's "no limit" spelling ``LIMIT -1 OFFSET ?``; supplying neither (or
+    ``offset=0``) adds no clause at all, so the default dump is unchanged.
     """
     needle = (q or "").strip()
     clauses: list[str] = []
@@ -585,6 +588,9 @@ def list_watches_filtered(
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([int(limit), int(offset)])
+    elif offset:
+        sql += " LIMIT -1 OFFSET ?"
+        params.append(int(offset))
     return conn.execute(sql, params).fetchall()
 
 

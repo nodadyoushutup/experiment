@@ -107,7 +107,7 @@ delivery never raises, and the alert still lands in the local outbox.
 - `sort` — `created_at` (default), `target_price`, or `url`
 - `order` — `desc` (default) or `asc`
 - `limit` — optional page size `1..100`
-- `offset` — optional skip count `0..9223372036854775807` (with `limit`)
+- `offset` — optional skip count `0..9223372036854775807`; a lone non-zero `offset` skips that many newest rows even without `limit` (SQLite `LIMIT -1 OFFSET`), so it pages the default ordering on its own. `offset=0` (or an absent `offset`) adds no clause at all; an empty `offset=` is `400`
 
 `GET /api/watches/summary` takes the same scope params — `active` (default
 `1`), `q`, `currency`, `has_current_price`, `since`, `until` — and aggregates
@@ -141,7 +141,7 @@ status codes.
 ### Watches
 
 - `POST /api/watches` — create a watch (`url`, `target_price`, optional `currency`, `active`). 201, 400 (`errors`), 402 when an active watch would exceed the tier quota (`{error, tier, limit, current}`).
-- `GET /api/watches` — list watches; query params in [Watch list query params](#watch-list-query-params) plus `currency` (3-letter code) and the `since`/`until` creation window. 200, 400.
+- `GET /api/watches` — list watches; query params in [Watch list query params](#watch-list-query-params) plus `currency` (3-letter code) and the `since`/`until` creation window. `limit` pages `1..100`; a lone non-zero `offset` (no `limit`) skips that many newest rows instead of dumping the list from the start. 200, 400.
 - `GET /api/watches/<watch_id>` — one watch. 200, 404.
 - `PATCH /api/watches/<watch_id>` — update `target_price`, `active` and/or `currency`. 200, 400, 402 (activating past the quota), 404.
 - `DELETE /api/watches/<watch_id>` — delete a watch. 204, 404.
