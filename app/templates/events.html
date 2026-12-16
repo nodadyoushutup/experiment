@@ -17,7 +17,7 @@
   </label>
   <label>
     Limit
-    <input type="number" name="limit" min="1" value="{{ events | length or 50 }}">
+    <input type="number" name="limit" min="1" max="{{ max_limit }}" value="{{ limit }}">
   </label>
   <button type="submit" class="btn">Apply</button>
 </form>
