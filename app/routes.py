@@ -390,6 +390,14 @@ def events():
         limit = min(max(int(limit_raw), 1), MAX_SQLITE_INT)
     except ValueError:
         limit = 50
+    offset_raw = request.args.get("offset", "")
+    try:
+        # Same lenient clamp as ``limit``: an unparseable/blank offset is 0, a
+        # negative one is 0, and anything past SQLite's INTEGER max is clamped
+        # so ``OFFSET ?`` can never raise sqlite3.OverflowError (500).
+        offset = min(max(int(offset_raw), 0), MAX_SQLITE_INT)
+    except ValueError:
+        offset = 0
     kind = request.args.get("kind", "").strip()
     known_kinds = {"price_drop", "ending_soon", "status_change"}
     if kind not in known_kinds:
@@ -398,9 +406,12 @@ def events():
         "events.html",
         page="events",
         workspace=ws,
-        events=models.workspace_events(conn, ws["id"], limit=limit, kind=kind),
+        events=models.workspace_events(
+            conn, ws["id"], limit=limit, kind=kind, offset=offset
+        ),
         kind=kind,
         limit=limit,
+        offset=offset,
         max_limit=MAX_SQLITE_INT,
     )
 
