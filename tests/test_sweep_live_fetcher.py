@@ -43,7 +43,7 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    """Callable transport recording every GET; optionally failing one way."""
+    """Callable transport recording every GET and every close; optionally failing."""
 
     def __init__(
         self,
@@ -56,12 +56,19 @@ class _FakeClient:
         self._status_error = status_error
         self._get_error = get_error
         self.calls: list[str] = []
+        #: Append-only record of ``close()`` calls; an injected client is the
+        #: caller's transport, so the fetcher must leave this list empty unless
+        #: the caller closes it itself.
+        self.close_calls: list = []
 
     def get(self, url: str) -> _FakeResponse:
         self.calls.append(url)
         if self._get_error is not None:
             raise self._get_error
         return _FakeResponse(self.body or "", status_error=self._status_error)
+
+    def close(self) -> None:
+        self.close_calls.append(self)
 
 
 def _fetch(body: str, listing: dict | None = None):
@@ -172,3 +179,116 @@ def test_transport_exception_yields_none():
     client = _FakeClient(get_error=OSError("connection reset"))
     assert LiveFetcher(client=client).fetch(LISTING) is None
     assert client.calls == [LISTING["url"]]
+
+
+# ---------------------------------------------------------------- lifecycle
+
+
+def _stub_httpx(monkeypatch) -> dict:
+    """Patch ``httpx.Client`` and record construction + close calls.
+
+    ``LiveFetcher`` imports ``httpx`` inside ``fetch`` and builds
+    ``httpx.Client(timeout=...)`` itself when no client is injected, so this
+    exercises the *owned* path (and, unlike the injected-caller case, the
+    client really is the fetcher's to release).
+    """
+    import httpx
+
+    stub: dict = {"clients": [], "closed": 0}
+
+    class _RecordingClient:
+        def __init__(self, *args, timeout=None, **kwargs):
+            self.timeout = timeout
+            self.close_calls = 0
+            stub["clients"].append(self)
+
+        def get(self, url: str) -> _FakeResponse:
+            return _FakeResponse('{"price": 7}')
+
+        def close(self) -> None:
+            self.close_calls += 1
+            stub["closed"] += 1
+
+    monkeypatch.setattr(httpx, "Client", _RecordingClient)
+    return stub
+
+
+def test_injected_client_is_never_closed_by_the_fetcher():
+    """A caller-supplied transport belongs to the caller: ``close()`` skips it."""
+    client = _FakeClient('{"price": 3}')
+    fetcher = LiveFetcher(client=client)
+
+    assert fetcher.fetch(LISTING) == {
+        "price_cents": 300,
+        "status": "active",
+        "ends_at": None,
+    }
+    assert client.close_calls == []
+
+    fetcher.close()
+    assert client.close_calls == [], "the fetcher must not close an injected client"
+
+
+def test_owned_client_is_closed_exactly_once_and_idempotently(monkeypatch):
+    """The lazily built client is the fetcher's: one close, and only one."""
+    stub = _stub_httpx(monkeypatch)
+    fetcher = LiveFetcher()
+
+    assert fetcher.fetch(LISTING) is not None
+    assert len(stub["clients"]) == 1
+    assert stub["closed"] == 0, "fetch() itself must not close anything"
+
+    fetcher.close()
+    assert stub["closed"] == 1
+    assert stub["clients"][0].close_calls == 1
+
+    fetcher.close()
+    assert stub["closed"] == 1, "close() must be idempotent"
+
+
+def test_close_before_any_fetch_is_a_noop(monkeypatch):
+    """Nothing has been built yet, so there is nothing to release."""
+    stub = _stub_httpx(monkeypatch)
+    LiveFetcher().close()
+    assert stub["clients"] == []
+    assert stub["closed"] == 0
+
+
+def test_fetch_after_close_rebuilds_a_fresh_owned_client(monkeypatch):
+    """``close()`` drops the client; a later ``fetch()`` may lazily build one."""
+    stub = _stub_httpx(monkeypatch)
+    fetcher = LiveFetcher()
+
+    fetcher.fetch(LISTING)
+    fetcher.close()
+    assert stub["closed"] == 1
+
+    assert fetcher.fetch(LISTING) is not None
+    assert len(stub["clients"]) == 2
+    fetcher.close()
+    assert stub["closed"] == 2
+
+
+def test_context_manager_closes_only_what_it_owns(monkeypatch):
+    """``with`` releases an owned client on exit, and leaves an injected one alone."""
+    client = _FakeClient('{"price": 9}')
+    with LiveFetcher(client=client) as fetcher:
+        assert fetcher is not None
+        assert fetcher.fetch(LISTING)["price_cents"] == 900
+    assert client.close_calls == []
+
+    stub = _stub_httpx(monkeypatch)
+    with LiveFetcher() as owned:
+        assert owned.fetch(LISTING) is not None
+        assert stub["closed"] == 0
+    assert stub["closed"] == 1
+
+
+def test_context_manager_closes_even_when_the_body_raises(monkeypatch):
+    """``__exit__`` releases on the exception path and does not swallow it."""
+    stub = _stub_httpx(monkeypatch)
+    with pytest.raises(RuntimeError, match="boom"):
+        with LiveFetcher() as fetcher:
+            fetcher.fetch(LISTING)
+            raise RuntimeError("boom")
+    assert stub["closed"] == 1

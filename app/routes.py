@@ -417,8 +417,13 @@ def sweep_now():
     fetcher = make_fetcher(
         config.get("FETCH_MODE", "seeded"), config.get("FETCH_SEED", 42)
     )
-    worker = SweepWorker(conn, fetcher, config)
-    swept = worker.run_once()
+    try:
+        worker = SweepWorker(conn, fetcher, config)
+        swept = worker.run_once()
+    finally:
+        # A live fetcher owns an HTTP connection pool; release it on success
+        # and on failure alike, so no request leaks one.
+        fetcher.close()
     return render_template(
         "sweep_result.html",
         page="sweep_result",
