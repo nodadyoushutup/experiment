@@ -1209,7 +1209,9 @@ class AlertDeliverer:
         now_iso = self._now_dt().strftime("%Y-%m-%dT%H:%M:%SZ")
         listing_of = {
             r["id"]: dict(r)
-            for r in self.conn.execute("SELECT id, title FROM listing").fetchall()
+            for r in self.conn.execute(
+                "SELECT id, title, price_cents FROM listing"
+            ).fetchall()
         }
 
         for event in events:
