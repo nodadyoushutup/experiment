@@ -72,16 +72,18 @@ services:
       - ./app:/srv/bidwatch/app:ro
 
     healthcheck:
-      # The app has no dedicated /health route; the dashboard at "/" is the
-      # liveness signal. `python` is the image's venv interpreter, so no
-      # curl/wget is needed in the slim base image. `$$` keeps the port
-      # expansion for the container shell instead of compose's own .env
-      # interpolation.
+      # The probe targets the dedicated `GET /api/health` route (EXPERIMENT-63),
+      # which runs `SELECT 1` against the SQLite database before answering, so a
+      # broken or unwritable `/data` volume fails the check. Probing "/" would
+      # only prove the dashboard template renders. `python` is the image's venv
+      # interpreter, so no curl/wget is needed in the slim base image. `$$`
+      # keeps the port expansion for the container shell instead of compose's
+      # own .env interpolation.
       test:
         - CMD-SHELL
         - >-
           python -c "import urllib.request as u;
-          u.urlopen('http://127.0.0.1:$${BIDWATCH_PORT:-8080}/', timeout=5)"
+          u.urlopen('http://127.0.0.1:$${BIDWATCH_PORT:-8080}/api/health', timeout=5)"
       interval: 30s
       timeout: 10s
       retries: 3
