@@ -182,6 +182,63 @@ def test_explicit_url_used_when_env_unset(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Documented name vs. legacy alias
+# ---------------------------------------------------------------------------
+
+
+def test_documented_env_name_delivers(monkeypatch):
+    """``BIDWATCH_ALERT_WEBHOOK_URL`` alone is enough to deliver."""
+    monkeypatch.delenv("BIDWATCH_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv(
+        "BIDWATCH_ALERT_WEBHOOK_URL", "https://hooks.example.test/documented"
+    )
+    captured = _patch_urlopen(monkeypatch, response=_FakeResponse(status=200))
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is True
+
+    assert (
+        captured["request"].full_url == "https://hooks.example.test/documented"
+    )
+
+
+def test_documented_env_name_wins_over_legacy(monkeypatch):
+    monkeypatch.setenv(
+        "BIDWATCH_ALERT_WEBHOOK_URL", "https://hooks.example.test/documented"
+    )
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://hooks.example.test/legacy")
+    captured = _patch_urlopen(monkeypatch, response=_FakeResponse(status=200))
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is True
+
+    assert (
+        captured["request"].full_url == "https://hooks.example.test/documented"
+    )
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_documented_env_name_falls_back_to_legacy(monkeypatch, value):
+    monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_URL", value)
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://hooks.example.test/legacy")
+    captured = _patch_urlopen(monkeypatch, response=_FakeResponse(status=200))
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is True
+
+    assert captured["request"].full_url == "https://hooks.example.test/legacy"
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_skip_when_documented_and_legacy_unset_or_blank(monkeypatch, value):
+    monkeypatch.delenv("BIDWATCH_WEBHOOK_URL", raising=False)
+    if value is None:
+        monkeypatch.delenv("BIDWATCH_ALERT_WEBHOOK_URL", raising=False)
+    else:
+        monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_URL", value)
+    monkeypatch.setattr(urllib.request, "urlopen", _explode)
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is False
+
+
+# ---------------------------------------------------------------------------
 # Swallowed failures
 # ---------------------------------------------------------------------------
 

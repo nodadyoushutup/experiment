@@ -1,12 +1,14 @@
 """Webhook notifier for BIDWATCH alerts.
 
 Posts a JSON description of a newly created alert to the URL configured in
-the ``BIDWATCH_WEBHOOK_URL`` environment variable. The URL is read at call
-time (not import time) so tests can monkeypatch the environment. Every
-failure is logged and swallowed: alert creation must never break because a
-webhook is missing or unreachable. The public entry point returns ``True``
-only for a 2xx response and ``False`` when no URL is configured or any
-delivery step fails.
+the ``BIDWATCH_ALERT_WEBHOOK_URL`` environment variable, the documented name
+(``app/config.py``, DESIGN.md §6, ``.env.example``). The legacy alias
+``BIDWATCH_WEBHOOK_URL`` is still honored when the documented variable is
+unset or blank. The URL is read at call time (not import time) so tests can
+monkeypatch the environment. Every failure is logged and swallowed: alert
+creation must never break because a webhook is missing or unreachable. The
+public entry point returns ``True`` only for a 2xx response and ``False``
+when no URL is configured or any delivery step fails.
 """
 
 from __future__ import annotations
@@ -32,8 +34,13 @@ _TIMEOUT = 5.0
 # Public API of this module.
 __all__ = ["send_alert_webhook"]
 
-# Name of the environment variable holding the webhook target URL.
-_URL_ENV = "BIDWATCH_WEBHOOK_URL"
+# Documented name of the environment variable holding the webhook target URL
+# (app/config.py, DESIGN.md §6, .env.example).
+_URL_ENV = "BIDWATCH_ALERT_WEBHOOK_URL"
+
+# Legacy alias of the webhook target URL, kept working for existing
+# deployments; consulted only when the documented variable is unset or blank.
+_LEGACY_URL_ENV = "BIDWATCH_WEBHOOK_URL"
 
 # Public surface of this module; the sweep flow imports ``send_alert_webhook``
 # directly, so keep the name stable.
@@ -116,12 +123,18 @@ def _build_payload(alert) -> dict:
 def _resolve_target(url: str | None = None) -> str:
     """Return the webhook target URL, or ``""`` when none is configured.
 
-    An explicit *url* argument wins; otherwise ``BIDWATCH_WEBHOOK_URL`` is
-    read at call time so tests can monkeypatch the environment. The value
-    is stripped so a blank/missing variable is treated as "no webhook".
+    Precedence: a non-blank explicit *url* argument, then the documented
+    ``BIDWATCH_ALERT_WEBHOOK_URL`` variable, then its legacy alias
+    ``BIDWATCH_WEBHOOK_URL``. The environment is read at call time so tests
+    can monkeypatch it, and every candidate is stripped so a blank/whitespace
+    value falls through (and an all-blank lookup means "no webhook").
     """
-    target = url if url else os.environ.get(_URL_ENV, "")
-    return (target or "").strip()
+    candidates = (url, os.environ.get(_URL_ENV), os.environ.get(_LEGACY_URL_ENV))
+    for candidate in candidates:
+        target = (candidate or "").strip()
+        if target:
+            return target
+    return ""
 
 
 def send_alert_webhook(alert, url: str | None = None) -> bool:

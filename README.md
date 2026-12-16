@@ -80,7 +80,11 @@ workspace runtime env. Webhook support:
 
 | Variable | Default | Behavior |
 |---|---|---|
-| `BIDWATCH_WEBHOOK_URL` | (empty) | When set, each newly created alert is POSTed to this URL as JSON. When unset or empty, webhook delivery is **disabled** — no HTTP request is made and the existing console/file (local outbox) delivery path is used unchanged. |
+| `BIDWATCH_ALERT_WEBHOOK_URL` | (empty) | When set, each newly created alert is POSTed to this URL as JSON. When unset or empty, webhook delivery is **disabled** — no HTTP request is made and the existing console/file (local outbox) delivery path is used unchanged. |
+
+The per-alert notifier (`app/notifier.py`) still honors the legacy name
+`BIDWATCH_WEBHOOK_URL` as a deprecated alias; when both are set,
+`BIDWATCH_ALERT_WEBHOOK_URL` takes precedence.
 
 When the webhook URL is set, each alert POSTs JSON with the keys `id`,
 `watch_id`, `type`, `price`, and `created` (`created` is ISO-8601 UTC and
