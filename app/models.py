@@ -357,12 +357,17 @@ def outbox_entries(
     offset: int = 0,
     status: str | None = None,
     channel: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
 ) -> list[sqlite3.Row]:
     """Outbox rows for *workspace_id*, newest first (``created_at DESC, id DESC``).
 
     ``status`` optionally restricts to one delivery status and ``channel`` to one
-    delivery channel (``outbox``, ``webhook+outbox``, ...); ``limit``/``offset``
-    page the matching rows.
+    delivery channel (``outbox``, ``webhook+outbox``, ...). Optional ``since`` /
+    ``until`` bound ``created_at`` inclusively (``>=`` / ``<=``); both must
+    already be canonical UTC stamps (``%Y-%m-%dT%H:%M:%SZ``) as normalized by
+    ``app.alerts._parse_since_until``, and ``None`` leaves the column
+    unfiltered. ``limit``/``offset`` page the matching rows.
     """
     where = ["workspace_id = ?"]
     params: list[object] = [workspace_id]
@@ -372,6 +377,12 @@ def outbox_entries(
     if channel is not None:
         where.append("channel = ?")
         params.append(channel)
+    if since:
+        where.append("created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("created_at <= ?")
+        params.append(until)
     return conn.execute(
         f"SELECT * FROM outbox WHERE {' AND '.join(where)} "
         "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -384,9 +395,16 @@ def count_outbox_entries(
     workspace_id: int,
     status: str | None = None,
     channel: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
 ) -> int:
     """Count outbox rows for *workspace_id*, filtered by ``status``/``channel``.
 
+    Optional ``since`` / ``until`` bound ``created_at`` inclusively (``>=`` /
+    ``<=``); both must already be canonical UTC stamps
+    (``%Y-%m-%dT%H:%M:%SZ``) as normalized by ``app.alerts._parse_since_until``,
+    and ``None`` leaves the column unfiltered. The where-clause is kept
+    identical to :func:`outbox_entries` so the count cannot drift from the list.
     Mirrors :func:`count_listings`: ``SELECT COUNT(*) AS n`` then ``row["n"]``.
     """
     where = ["workspace_id = ?"]
@@ -397,6 +415,12 @@ def count_outbox_entries(
     if channel is not None:
         where.append("channel = ?")
         params.append(channel)
+    if since:
+        where.append("created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("created_at <= ?")
+        params.append(until)
     row = conn.execute(
         f"SELECT COUNT(*) AS n FROM outbox WHERE {' AND '.join(where)}", params
     ).fetchone()
