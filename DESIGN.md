@@ -50,7 +50,11 @@ working payment processor").
 
 **Usage-based charge:** alerts beyond the plan's monthly allowance are metered
 (`alert_count` per workspace, quota enforced in code) at **$0.005 per alert**
-beyond allowance, with a modeled monthly cap. Reason customers pay for this:
+beyond allowance, with a modeled monthly cap. Each alert's charge is rounded
+half-up to whole cents with a **minimum of 1¢ for any positive rate** — so the
+`$0.005` default charges **1¢ per over-quota alert** (half a cent can never
+round down to a free alert), and a `0` rate disables the charge. Reason
+customers pay for this:
 alert volume scales with how competitive the market is, and the marginal cost
 of the sweep/alert worker is real — metering ties price to actual usage
 instead of forcing a tier bump for a noisy month.
@@ -182,7 +186,7 @@ Every runtime setting is an env var; no hardcoded settings. `.env` /
 | `BIDWATCH_LISTING_LIMIT` | per-tier: `20` / `200` / `1000` | Max tracked listings (overridable) |
 | `BIDWATCH_SWEEP_INTERVAL_SECONDS` | per-tier: `86400` / `3600` / `900` | Sweep cadence in seconds |
 | `BIDWATCH_ALERT_QUOTA_MONTHLY` | per-tier: `100` / `1000` / `10000` | Free alerts per workspace per month |
-| `BIDWATCH_ALERT_UNIT_PRICE` | `0.005` | Modeled usage charge per alert beyond quota |
+| `BIDWATCH_ALERT_UNIT_PRICE` | `0.005` | Modeled usage charge per alert beyond quota; each alert's charge is rounded half-up to whole cents with a minimum of 1¢ for a positive rate (the `0.005` default charges 1¢ per over-quota alert), and `0` disables the charge |
 | `BIDWATCH_FETCH_MODE` | `seeded` | `seeded` (deterministic test fixtures) or `live` (real fetcher) |
 | `BIDWATCH_ALERT_WEBHOOK_URL` | empty | Alert delivery webhook URL; when set, the webhook POST is the delivery channel — unset disables webhook delivery (console/file/outbox only, no HTTP request) |
 | `BIDWATCH_ALERT_WEBHOOK_TIMEOUT` | `5` | Webhook POST timeout in seconds; an empty/unset or unparseable value falls back to `5` |
