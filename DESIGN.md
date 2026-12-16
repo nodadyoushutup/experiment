@@ -188,7 +188,7 @@ Every runtime setting is an env var; no hardcoded settings. `.env` /
 | `BIDWATCH_ALERT_QUOTA_MONTHLY` | per-tier: `100` / `1000` / `10000` | Free alerts per workspace per month |
 | `BIDWATCH_ALERT_UNIT_PRICE` | `0.005` | Modeled usage charge per alert beyond quota; each alert's charge is rounded half-up to whole cents with a minimum of 1¢ for a positive rate (the `0.005` default charges 1¢ per over-quota alert), and `0` disables the charge |
 | `BIDWATCH_FETCH_MODE` | `seeded` | `seeded` (deterministic test fixtures) or `live` (real fetcher) |
-| `BIDWATCH_ALERT_WEBHOOK_URL` | empty | Alert delivery webhook URL; when set, the webhook POST is the delivery channel — unset disables webhook delivery (console/file/outbox only, no HTTP request) |
+| `BIDWATCH_ALERT_WEBHOOK_URL` | empty | Alert delivery webhook URL; when set, the webhook POST is the delivery channel — unset disables webhook delivery (console/file/outbox only, no HTTP request). The per-alert notifier (`app/notifier.py`) also enables itself from this variable |
 | `BIDWATCH_ALERT_WEBHOOK_TIMEOUT` | `5` | Webhook POST timeout in seconds; an empty/unset or unparseable value falls back to `5` |
 | `BIDWATCH_LOG_LEVEL` | `info` | Python logging level |
 
@@ -200,7 +200,10 @@ and is retried **once** on a 5xx response. Non-5xx responses and network
 failures are logged and swallowed — a delivery failure never raises, and the
 local outbox still records the alert. When the URL is unset, webhook delivery is
 disabled and no HTTP request is made; the existing console/file (local outbox)
-path is used unchanged.
+path is used unchanged. The per-alert notifier (`app/notifier.py`, used by
+`POST /api/watches/<id>/check` and the sweep) also enables itself from
+`BIDWATCH_ALERT_WEBHOOK_URL`, and the legacy `BIDWATCH_WEBHOOK_URL` remains a
+deprecated alias for that notifier only.
 
 ---
 

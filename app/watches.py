@@ -27,9 +27,10 @@ Both the bare and the trailing-slash form of each collection rule are
 registered, so clients never have to follow a redirect.
 
 Newly created price-drop alerts are also pushed to the optional
-``BIDWATCH_WEBHOOK_URL`` webhook through :mod:`app.notifier` (best-effort: a
-missing/blank URL skips the call and any transport failure is logged and
-ignored).
+``BIDWATCH_ALERT_WEBHOOK_URL`` webhook through :mod:`app.notifier` (best-effort:
+a missing/blank URL skips the call and any transport failure is logged and
+ignored). The legacy alias ``BIDWATCH_WEBHOOK_URL`` is still honored when the
+documented variable is unset or blank.
 """
 
 from __future__ import annotations
