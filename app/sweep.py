@@ -58,6 +58,11 @@ logger = logging.getLogger(__name__)
 #: Default ending-soon window (hours) used when the configured one is bad.
 DEFAULT_WINDOW_HOURS = 24.0
 
+#: Sentinel returned by ``SweepWorker._fetch`` when the fetcher *raised*, which
+#: is not the same thing as ``None`` ("no data"): the listing keeps its one
+#: snapshot but is deliberately left un-stamped, so the next pass retries it.
+FETCH_FAILED = object()
+
 
 def iso(when: datetime) -> str:
     """Render an aware (or naive) datetime in the app's stored format."""
@@ -451,7 +456,13 @@ class SweepWorker:
             starter()
 
     def run_once(self) -> int:
-        """Run one pass; return the number of listings swept."""
+        """Run one pass; return the number of listings stamped as swept.
+
+        A listing whose fetcher raises is logged once, still gets its
+        known-state snapshot, and is *not* stamped — so the next pass (or a
+        manual ``POST /sweeps``) picks it up again instead of waiting out the
+        cadence.
+        """
         ws = models.get_workspace(self.conn)
         if ws is None:
             return 0
@@ -468,8 +479,16 @@ class SweepWorker:
         swept_ids: list[int] = []
         for listing in due:
             result = self._fetch(listing)
-            self._record(ws, listing, result, now_dt=now_dt, now_iso=now_iso)
-            swept_ids.append(listing["id"])
+            failed = result is FETCH_FAILED
+            self._record(
+                ws,
+                listing,
+                None if failed else result,
+                now_dt=now_dt,
+                now_iso=now_iso,
+            )
+            if not failed:
+                swept_ids.append(listing["id"])
 
         if swept_ids:
             # Stamp with the worker's clock, not wall time, so the cadence
@@ -478,11 +497,21 @@ class SweepWorker:
         self.conn.commit()
         return len(swept_ids)
 
-    def _fetch(self, listing) -> FetchResult | None:
+    def _fetch(self, listing) -> FetchResult | object:
+        """Fetch fresh state for *listing*.
+
+        Returns the fetcher's result, ``None`` when the fetcher had no data, or
+        :data:`FETCH_FAILED` when it raised. One bad listing must never kill a
+        pass, so the exception is logged (once, naming the listing and the
+        error) and swallowed here.
+        """
         try:
             result = self.fetcher.fetch(listing)
-        except Exception:  # pragma: no cover — one bad listing must not kill a pass
-            return None
+        except Exception as exc:
+            logger.warning(
+                "sweep fetch failed for listing %s: %s", listing["id"], exc
+            )
+            return FETCH_FAILED
         if not result:
             return None
         return result
