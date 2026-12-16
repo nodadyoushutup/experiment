@@ -161,8 +161,8 @@ def test_deliver_route_meters_when_quota_is_exhausted(
     fixture ``conn``, so its delivery pass is visible in both connections.
 
     The deliverer's ``now`` defaults to the app's clock seam (the same fixed
-    instant as the ``now`` fixture), so the alerts it stamps sit above every
-    pending event and the watermark can never swallow them.
+    instant as the ``now`` fixture); the event-id cursor advances on every
+    inserted event, so the alerts of one pass can never swallow the next one.
     """
     quota = 3
     listing_id = insert_listing("Metered route watch")

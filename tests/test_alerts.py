@@ -2,8 +2,8 @@
 
 Covers the delivery pipeline in ``app.alerts``:
 
-- the delivered-alert **watermark** (``MAX(alert.created_at)``): empty until the
-  first pass, then every already-delivered event is skipped (strict ``>``);
+- the delivered-alert **cursor** (``MAX(alert.event_id)``): empty until the
+  first pass, then every already-delivered event is skipped by event id;
 - **one alert per event** — the webhook and the outbox are channels of a single
   metering unit, so repeated passes never duplicate alerts;
 - **outbox rows** — every delivered alert lands in the local outbox with its
@@ -53,8 +53,9 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 #: Events are stamped well in the past so they are pending for the *first*
 #: pass whatever the wall clock says. Alert rows are stamped by the deliverer's
-#: clock (``_insert_alert``'s default), so the watermark necessarily sits above
-#: every seeded event — the tie-breaking rule tested here is the strict ``>``.
+#: clock (``_insert_alert``'s default) — irrelevant to the cursor now: the
+#: watermark is the highest delivered ``event_id``, so seeded events with low
+#: ids are behind it and a same-second stamp cannot hide a newer event.
 EVENT_EPOCH = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
 #: The webhook URL used by the stubbed-transport tests (never dialed).
@@ -201,25 +202,33 @@ def test_watermark_advances_and_suppresses_already_delivered_events(
 
     assert deliverer.deliver_pending() == summary(events=2, delivered=2)
 
+    # The watermark is the highest delivered *event id*, not the newest alert
+    # stamp: ``alert.created_at`` is a second-resolution string that every event
+    # of one sweep pass can share.
     watermark = deliverer.watermark(workspace_id)
-    assert watermark is not None
-    # The watermark is the newest delivered alert, not the newest event.
-    newest_alert = conn.execute(
+    assert watermark == second
+    assert isinstance(watermark, int)
+    assert deliverer.pending_events(workspace_id) == []
+
+    # An event stamped exactly at the newest alert's stamp *is* pending and is
+    # delivered — its id is above the cursor even though its timestamp is not.
+    newest_stamp = conn.execute(
         "SELECT MAX(created_at) AS w FROM alert WHERE workspace_id = ?", (workspace_id,)
     ).fetchone()["w"]
-    assert watermark == newest_alert
-    assert deliverer.pending_events(workspace_id) == []
-
-    # An event stamped exactly at the watermark is *not* re-delivered ...
-    add_event(conn, workspace_id, listing_id, created_at=watermark)
-    assert deliverer.pending_events(workspace_id) == []
-    assert deliverer.deliver_pending() == summary()
-
-    # ... while a strictly newer one is.
-    third = add_event(conn, workspace_id, listing_id, kind="status_change", created_at=iso_plus(watermark))
+    third = add_event(conn, workspace_id, listing_id, created_at=newest_stamp)
     assert [e["id"] for e in deliverer.pending_events(workspace_id)] == [third]
     assert deliverer.deliver_pending() == summary(events=1, delivered=1)
-    assert len(alert_rows(conn)) == 3
+
+    # ... and a strictly later stamped event is still delivered.
+    fourth = add_event(
+        conn, workspace_id, listing_id, kind="status_change", created_at=iso_plus(newest_stamp)
+    )
+    assert [e["id"] for e in deliverer.pending_events(workspace_id)] == [fourth]
+    assert deliverer.deliver_pending() == summary(events=1, delivered=1)
+
+    assert deliverer.pending_events(workspace_id) == []
+    assert [r["event_id"] for r in alert_rows(conn)] == [first, second, third, fourth]
+    assert len(alert_rows(conn)) == 4
 
 
 def test_missing_workspace_is_a_no_op(conn, resolved_config, now):
@@ -578,13 +587,7 @@ def test_usage_charges_accumulate_across_metered_passes(conn, resolved_config, w
     assert (usage["metered_count"], usage["charge_cents"]) == (1, 25)
 
     # A later sweep keeps metering (the quota is already spent this period).
-    third = add_event(
-        conn,
-        workspace_id,
-        listings[0]["id"],
-        kind="price_drop",
-        created_at=iso_plus(deliverer.watermark(workspace_id), 5),
-    )
+    third = add_event(conn, workspace_id, listings[0]["id"], kind="price_drop", offset=90)
     assert deliverer.deliver_pending() == summary(events=1, delivered=0, metered=1)
 
     usage = usage_row(conn, workspace_id, period)
@@ -610,12 +613,7 @@ def test_quota_is_counted_per_period(conn, resolved_config, workspace_id, listin
     # A new month starts with a fresh quota: the same metered alert is free.
     july_deliverer = make_deliverer(conn, config, july)
     assert july_deliverer.period() == "2025-07"
-    add_event(
-        conn,
-        workspace_id,
-        listings[0]["id"],
-        created_at=iso_plus(june_deliverer.watermark(workspace_id), 10),
-    )
+    add_event(conn, workspace_id, listings[0]["id"], offset=45)
     assert july_deliverer.deliver_pending() == summary(events=1, delivered=1, metered=0)
 
     # June: one free alert plus one metered-but-still-delivered alert.

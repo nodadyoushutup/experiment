@@ -3,7 +3,7 @@
 Delivery pipeline (per sweep pass, called by the worker):
 
 1. Collect ``event`` rows newer than the workspace's last delivered alert
-   (watermark), oldest first.
+   (the event-id cursor), oldest first.
 2. For each event, deliver an alert to the configured channels:
    - **webhook** — ``BIDWATCH_ALERT_WEBHOOK_URL`` via the pluggable transport
      (``RecordingTransport`` in tests, ``httpx`` in production). The POST body
@@ -1121,8 +1121,8 @@ class AlertDeliverer:
         """The deliverer's clock: a passed datetime *or* the app clock seam.
 
         ``now`` may be a zero-argument callable returning a ``datetime`` (the
-        ``app.now_fn`` seam the sweep worker shares), so the quota period, the
-        watermark and every stamped row come from one "now". Naive values are
+        ``app.now_fn`` seam the sweep worker shares), so the quota period and
+        every stamped row come from one "now". Naive values are
         read as UTC.
         """
         value = self._now() if callable(self._now) else self._now
@@ -1137,9 +1137,16 @@ class AlertDeliverer:
         """Delivered alerts for *workspace_id* in the current metering period."""
         return delivered_alerts_in_period(self.conn, workspace_id, self.period())
 
-    def watermark(self, workspace_id: int) -> str | None:
+    def watermark(self, workspace_id: int) -> int | None:
+        """The highest delivered ``event_id`` for the workspace, or ``None``
+        before the first delivery.
+
+        Alert rows carry a NOT NULL ``event_id``, so the cursor never regresses
+        on a same-second timestamp (the old ``MAX(alert.created_at)`` cursor did:
+        it is a second-resolution string shared by every event of one sweep).
+        """
         row = self.conn.execute(
-            "SELECT MAX(created_at) AS w FROM alert WHERE workspace_id = ?",
+            "SELECT MAX(event_id) AS w FROM alert WHERE workspace_id = ?",
             (workspace_id,),
         ).fetchone()
         return row["w"] if row and row["w"] is not None else None
@@ -1148,9 +1155,9 @@ class AlertDeliverer:
         watermark = self.watermark(workspace_id)
         sql = (
             "SELECT * FROM event WHERE workspace_id = ?"
-            + (" AND created_at > ?" if watermark else "")
+            + (" AND id > ?" if watermark is not None else "")
         )
-        params: list = [workspace_id] + ([watermark] if watermark else [])
+        params: list = [workspace_id] + ([watermark] if watermark is not None else [])
         sql += " ORDER BY created_at ASC, id ASC"
         return self.conn.execute(sql, params).fetchall()
 
