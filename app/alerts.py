@@ -553,10 +553,11 @@ def list_outbox_entries():
     the app's single workspace.
 
     Query params: ``limit`` (default 50, 1..100) and ``offset``
-    (0..MAX_SQLITE_INT) via the shared paging parser, plus an optional
-    ``status`` filter (a non-empty value of at most 32 characters). Invalid
-    values are ``400`` with an ``errors`` list. Rows come back newest first
-    (``created_at DESC, id DESC``) as ``{"entries": [...], "total": n}``.
+    (0..MAX_SQLITE_INT) via the shared paging parser, plus two optional filters:
+    ``status`` and ``channel`` (each a non-empty value of at most 32
+    characters). Invalid values are ``400`` with an ``errors`` list. Rows come
+    back newest first (``created_at DESC, id DESC``) as
+    ``{"entries": [...], "total": n}``.
     """
     limit, offset, paging_error = _parse_paging(request.args)
     if paging_error is not None:
@@ -577,14 +578,36 @@ def list_outbox_entries():
                 400,
             )
 
+    channel = None
+    if "channel" in request.args:
+        channel = (request.args.get("channel") or "").strip()
+        if not channel or len(channel) > 32:
+            return (
+                jsonify(
+                    {
+                        "errors": [
+                            "channel must be a non-empty value of at most 32 characters"
+                        ]
+                    }
+                ),
+                400,
+            )
+
     conn = current_app.db_conn
     workspace_id = models.get_workspace_or_404(conn)["id"]
     if limit is None:
         limit = 50
     rows = models.outbox_entries(
-        conn, workspace_id, limit=limit, offset=offset, status=status
+        conn,
+        workspace_id,
+        limit=limit,
+        offset=offset,
+        status=status,
+        channel=channel,
     )
-    total = models.count_outbox_entries(conn, workspace_id, status=status)
+    total = models.count_outbox_entries(
+        conn, workspace_id, status=status, channel=channel
+    )
     return jsonify(
         {"entries": [_outbox_entry_json(row) for row in rows], "total": int(total)}
     )

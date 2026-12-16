@@ -356,10 +356,12 @@ def outbox_entries(
     limit: int = 50,
     offset: int = 0,
     status: str | None = None,
+    channel: str | None = None,
 ) -> list[sqlite3.Row]:
     """Outbox rows for *workspace_id*, newest first (``created_at DESC, id DESC``).
 
-    ``status`` optionally restricts to one delivery status; ``limit``/``offset``
+    ``status`` optionally restricts to one delivery status and ``channel`` to one
+    delivery channel (``outbox``, ``webhook+outbox``, ...); ``limit``/``offset``
     page the matching rows.
     """
     where = ["workspace_id = ?"]
@@ -367,6 +369,9 @@ def outbox_entries(
     if status is not None:
         where.append("status = ?")
         params.append(status)
+    if channel is not None:
+        where.append("channel = ?")
+        params.append(channel)
     return conn.execute(
         f"SELECT * FROM outbox WHERE {' AND '.join(where)} "
         "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -375,9 +380,12 @@ def outbox_entries(
 
 
 def count_outbox_entries(
-    conn: sqlite3.Connection, workspace_id: int, status: str | None = None
+    conn: sqlite3.Connection,
+    workspace_id: int,
+    status: str | None = None,
+    channel: str | None = None,
 ) -> int:
-    """Count outbox rows for *workspace_id*, optionally filtered by ``status``.
+    """Count outbox rows for *workspace_id*, filtered by ``status``/``channel``.
 
     Mirrors :func:`count_listings`: ``SELECT COUNT(*) AS n`` then ``row["n"]``.
     """
@@ -386,6 +394,9 @@ def count_outbox_entries(
     if status is not None:
         where.append("status = ?")
         params.append(status)
+    if channel is not None:
+        where.append("channel = ?")
+        params.append(channel)
     row = conn.execute(
         f"SELECT COUNT(*) AS n FROM outbox WHERE {' AND '.join(where)}", params
     ).fetchone()
