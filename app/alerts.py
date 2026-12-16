@@ -440,10 +440,22 @@ def export_alerts_csv():
     attachment named ``alerts.csv``; a filter that matches nothing still
     returns ``200`` with just the header row. ``since``/``until`` are
     normalized to UTC instants before the comparison.
+
+    The optional ``type`` selects which alert collection is dumped: only
+    ``type=price_drop`` (matched case-insensitively, and the default when the
+    argument is absent or empty) yields data rows. Any other value matches no
+    rows and returns ``200`` with the header row only, mirroring the empty
+    result ``GET /api/alerts`` reports for an unknown type.
     """
     filters, filter_err = _price_drop_filter_args()
     if filter_err is not None:
         return filter_err
+    # ``type`` is read with the same lowercase convention as ``_type_arg``, but
+    # defaults to ``price_drop`` (the export's own collection) rather than the
+    # listing endpoint's ``ending_soon``: a paramless export must keep dumping
+    # price-drop rows. Validation above still runs for every request, so an
+    # unknown type never masks a bad ``sort``/``offset``/etc.
+    alert_type = (request.args.get("type") or "").strip().lower() or "price_drop"
     watch_id = filters["watch_id"]
     since = filters["since"]
     until = filters["until"]
@@ -484,11 +496,17 @@ def export_alerts_csv():
         where.append("created_at <= ?")
         params.append(until)
     where_sql = " AND ".join(where)
-    rows = conn.execute(
-        f"SELECT * FROM watch_alert WHERE {where_sql} "
-        f"ORDER BY {sort_column} {direction}, id {direction}{paging_sql}",
-        [*params, *paging_params],
-    ).fetchall()
+    # An unknown ``type`` matches no rows, so the query is skipped entirely and
+    # the response falls through to the shared header-only writer below.
+    rows = (
+        conn.execute(
+            f"SELECT * FROM watch_alert WHERE {where_sql} "
+            f"ORDER BY {sort_column} {direction}, id {direction}{paging_sql}",
+            [*params, *paging_params],
+        ).fetchall()
+        if alert_type == "price_drop"
+        else []
+    )
 
     buffer = io.StringIO()
     writer = csv.writer(buffer)
