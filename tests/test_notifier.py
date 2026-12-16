@@ -679,3 +679,40 @@ def test_env_url_is_read_at_call_time(monkeypatch):
     monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://late.example.test/hook")
     assert send_alert_webhook(_FakeAlert(id=1)) is True
     assert calls[0][0].full_url == "https://late.example.test/hook"
+
+
+# ---- BIDWATCH_ALERT_WEBHOOK_TIMEOUT ---------------------------------
+
+
+def test_timeout_env_is_used(monkeypatch):
+    """A positive documented timeout is passed through to urlopen."""
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_TIMEOUT", "1.5")
+    captured = _patch_urlopen(monkeypatch, response=_FakeResponse(200))
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is True
+    assert captured["kwargs"]["timeout"] == 1.5
+
+
+@pytest.mark.parametrize("value", ["", "   ", "abc", "0", "-3"])
+def test_invalid_timeout_env_falls_back_to_default(monkeypatch, value):
+    """Unset/blank/unparseable/non-positive timeouts use the default 5.0."""
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_TIMEOUT", value)
+    captured = _patch_urlopen(monkeypatch, response=_FakeResponse(200))
+
+    assert send_alert_webhook(_FakeAlert(id=1)) is True
+    assert captured["kwargs"]["timeout"] == 5.0
+
+
+def test_unparseable_timeout_logs_one_warning(monkeypatch, caplog):
+    monkeypatch.setenv("BIDWATCH_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("BIDWATCH_ALERT_WEBHOOK_TIMEOUT", "abc")
+    _patch_urlopen(monkeypatch, response=_FakeResponse(200))
+
+    with caplog.at_level(logging.WARNING, logger="app.notifier"):
+        assert send_alert_webhook(_FakeAlert(id=1)) is True
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "BIDWATCH_ALERT_WEBHOOK_TIMEOUT" in caplog.text

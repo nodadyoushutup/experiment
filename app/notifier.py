@@ -5,10 +5,14 @@ the ``BIDWATCH_ALERT_WEBHOOK_URL`` environment variable, the documented name
 (``app/config.py``, DESIGN.md §6, ``.env.example``). The legacy alias
 ``BIDWATCH_WEBHOOK_URL`` is still honored when the documented variable is
 unset or blank. The URL is read at call time (not import time) so tests can
-monkeypatch the environment. Every failure is logged and swallowed: alert
-creation must never break because a webhook is missing or unreachable. The
-public entry point returns ``True`` only for a 2xx response and ``False``
-when no URL is configured or any delivery step fails.
+monkeypatch the environment. The socket timeout comes from the documented
+``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` variable (``app/config.py``, DESIGN.md §6,
+``.env.example``) and is likewise read at call time; it falls back leniently
+to the default :data:`_TIMEOUT` seconds when it is unset, blank, unparseable,
+or not positive. Every failure is logged and swallowed: alert creation must
+never break because a webhook is missing or unreachable. The public entry
+point returns ``True`` only for a 2xx response and ``False`` when no URL is
+configured or any delivery step fails.
 """
 
 from __future__ import annotations
@@ -41,6 +45,10 @@ _URL_ENV = "BIDWATCH_ALERT_WEBHOOK_URL"
 # Legacy alias of the webhook target URL, kept working for existing
 # deployments; consulted only when the documented variable is unset or blank.
 _LEGACY_URL_ENV = "BIDWATCH_WEBHOOK_URL"
+
+# Documented name of the environment variable holding the webhook POST timeout
+# in seconds (app/config.py, DESIGN.md §6, .env.example).
+_TIMEOUT_ENV = "BIDWATCH_ALERT_WEBHOOK_TIMEOUT"
 
 # Public surface of this module; the sweep flow imports ``send_alert_webhook``
 # directly, so keep the name stable.
@@ -137,6 +145,30 @@ def _resolve_target(url: str | None = None) -> str:
     return ""
 
 
+def _resolve_timeout() -> float:
+    """Return the webhook POST timeout in seconds, defaulting to :data:`_TIMEOUT`.
+
+    Reads the documented ``BIDWATCH_ALERT_WEBHOOK_TIMEOUT`` variable at call
+    time (not import time) so tests can monkeypatch the environment, mirroring
+    :func:`_resolve_target`. An unset, blank/whitespace-only, unparseable, or
+    non-positive value falls back to :data:`_TIMEOUT` rather than crashing
+    delivery; an unparseable or non-positive value also logs one warning.
+    """
+    raw = os.environ.get(_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return _TIMEOUT
+    try:
+        timeout = float(raw.strip())
+    except (TypeError, ValueError):
+        timeout = None
+    if timeout is None or timeout <= 0:
+        logger.warning(
+            "invalid %s %r; using %s seconds", _TIMEOUT_ENV, raw, _TIMEOUT
+        )
+        return _TIMEOUT
+    return timeout
+
+
 def send_alert_webhook(alert, url: str | None = None) -> bool:
     """POST *alert* as JSON to the configured webhook URL.
 
@@ -156,7 +188,8 @@ def send_alert_webhook(alert, url: str | None = None) -> bool:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:
+        timeout = _resolve_timeout()
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status = getattr(response, "status", None) or getattr(response, "code", 200)
             if 200 <= int(status) < 300:
                 return True

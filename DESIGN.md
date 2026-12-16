@@ -203,7 +203,9 @@ disabled and no HTTP request is made; the existing console/file (local outbox)
 path is used unchanged. The per-alert notifier (`app/notifier.py`, used by
 `POST /api/watches/<id>/check` and the sweep) also enables itself from
 `BIDWATCH_ALERT_WEBHOOK_URL`, and the legacy `BIDWATCH_WEBHOOK_URL` remains a
-deprecated alias for that notifier only.
+deprecated alias for that notifier only. That notifier also takes its POST
+timeout from `BIDWATCH_ALERT_WEBHOOK_TIMEOUT` (default `5`, same lenient
+fallback).
 
 ---
 

@@ -88,10 +88,11 @@ The per-alert notifier (`app/notifier.py`) still honors the legacy name
 
 When the webhook URL is set, each alert POSTs JSON with the keys `id`,
 `watch_id`, `type`, `price`, and `created` (`created` is ISO-8601 UTC and
-`price` is a number; missing fields serialize as `null`). The POST uses a
-5-second timeout and is **not** retried; non-2xx responses, timeouts, and
-network failures are logged and swallowed so delivery never raises, and the
-alert still lands in the local outbox.
+`price` is a number; missing fields serialize as `null`). The POST timeout
+comes from `BIDWATCH_ALERT_WEBHOOK_TIMEOUT` (defaulting to 5 seconds when
+unset, blank, unparseable, or not positive) and is **not** retried; non-2xx
+responses, timeouts, and network failures are logged and swallowed so
+delivery never raises, and the alert still lands in the local outbox.
 
 ## Watch list query params
 
