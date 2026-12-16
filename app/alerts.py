@@ -555,10 +555,19 @@ def list_outbox_entries():
     Query params: ``limit`` (default 50, 1..100) and ``offset``
     (0..MAX_SQLITE_INT) via the shared paging parser, plus two optional filters:
     ``status`` and ``channel`` (each a non-empty value of at most 32
-    characters). Invalid values are ``400`` with an ``errors`` list. Rows come
-    back newest first (``created_at DESC, id DESC``) as
-    ``{"entries": [...], "total": n}``.
+    characters), and the optional ``since``/``until`` creation window
+    (ISO-8601 timestamps in any equivalent spelling — trailing ``Z``, a
+    ``+HH:MM`` offset, ``+00:00``, date-only, or a space instead of ``T`` —
+    normalized to UTC and bounding ``created_at`` inclusively, same contract as
+    ``GET /api/alerts``; an inverted pair is ``400``). Invalid values are
+    ``400`` with an ``errors`` list. Rows come back newest first
+    (``created_at DESC, id DESC``) as ``{"entries": [...], "total": n}``, and
+    ``total`` counts the windowed rows, not the unfiltered table.
     """
+    since, until, window_error = _parse_since_until()
+    if window_error is not None:
+        return window_error[0], window_error[1]
+
     limit, offset, paging_error = _parse_paging(request.args)
     if paging_error is not None:
         return jsonify(paging_error[0]), paging_error[1]
@@ -604,9 +613,11 @@ def list_outbox_entries():
         offset=offset,
         status=status,
         channel=channel,
+        since=since,
+        until=until,
     )
     total = models.count_outbox_entries(
-        conn, workspace_id, status=status, channel=channel
+        conn, workspace_id, status=status, channel=channel, since=since, until=until
     )
     return jsonify(
         {"entries": [_outbox_entry_json(row) for row in rows], "total": int(total)}
