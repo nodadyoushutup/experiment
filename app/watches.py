@@ -5,9 +5,11 @@ by ``init_watch_db`` in the app factory) and can re-check a watch on demand:
 
 - ``POST   /api/watches``                  — create a watch (201 / 400)
 - ``GET    /api/watches``                  — list watches (``?active=``, ``?q=``,
-  ``?currency=``, ``?has_current_price=`` filters, sort/order, limit/offset)
+  ``?currency=``, ``?has_current_price=``, ``?since=``, ``?until=`` filters,
+  sort/order, limit/offset)
 - ``GET    /api/watches/summary``          — read-only watchlist totals over
-  the same ``active``/``q``/``currency``/``has_current_price`` scope as the
+  the same ``active``/``q``/``currency``/``has_current_price``/``since``/
+  ``until`` scope as the
   list (active only by default)
 - ``GET    /api/watches/quota``            — active used / tier limit / remaining
 - ``GET    /api/watches/<watch_id>``       — single watch (200 / 404)
@@ -47,6 +49,7 @@ from app.alerts import (
     _alert_json,
     _item_name,
     _parse_paging,
+    _parse_since_until,
     _price_drop_filter_args,
     _price_drop_query,
     should_fire_ending_soon,
@@ -263,14 +266,19 @@ def _watch_scope_args(args) -> tuple[dict, tuple | None]:
     """Parse the shared active/q/currency/has_current_price scope params.
 
     Returns ``(scope, error)`` where *scope* has keys ``active``, ``q``,
-    ``currency``, ``has_current_price`` and *error* is a ready-to-return
-    ``(payload, status)`` tuple, or ``None``. ``GET /api/watches`` and
+    ``currency``, ``has_current_price``, ``since`` and ``until``, and *error*
+    is a ready-to-return ``(payload, status)`` tuple, or ``None``.
+    ``GET /api/watches`` and
     ``GET /api/watches/summary`` both use this so their filter contracts can
     never drift: ``active`` defaults to ``True`` (active only), ``all`` means
     no active filter, ``q`` is passed through untouched (the model strips and
     ignores an empty needle), ``currency`` is a 3-letter alphabetic code
     (case-insensitive), and ``has_current_price`` selects priced / never
-    priced watches. Anything else is a ``400`` with the documented message.
+    priced watches. ``since`` / ``until`` bound ``watch.created_at``
+    inclusively and are parsed by the shared
+    :func:`app.alerts._parse_since_until` contract (every equivalent ISO-8601
+    spelling, normalized to canonical UTC; ``None`` when absent). Anything
+    else is a ``400`` with the documented message.
     """
     raw = args.get("active")
     if raw is None or raw == "":
@@ -313,11 +321,16 @@ def _watch_scope_args(args) -> tuple[dict, tuple | None]:
                 ),
                 400,
             )
+    since, until, range_error = _parse_since_until()
+    if range_error is not None:
+        return {}, range_error
     return {
         "active": active,
         "q": q,
         "currency": currency,
         "has_current_price": has_current_price,
+        "since": since,
+        "until": until,
     }, None
 
 
@@ -434,11 +447,14 @@ def watchlist_summary(
     q: str | None = None,
     currency: str | None = None,
     has_current_price: bool | None = None,
+    since: str | None = None,
+    until: str | None = None,
 ) -> dict:
     """Aggregate watchlist value totals over the shared watch scope.
 
     The totals cover exactly the rows ``GET /api/watches`` would list for the
-    same ``active`` / ``q`` / ``currency`` / ``has_current_price`` scope (the
+    same ``active`` / ``q`` / ``currency`` / ``has_current_price`` scope and
+    the same inclusive ``since`` / ``until`` ``created_at`` window (the
     ``models.list_watches_filtered`` query without paging), so watches the
     list view hides — e.g. the ones auto-deactivated after a trigger — stop
     inflating ``watch_count`` and the value totals.
@@ -449,6 +465,8 @@ def watchlist_summary(
         q=q,
         currency=currency,
         has_current_price=has_current_price,
+        since=since,
+        until=until,
     )
     watch_count = len(rows)
     total_current = 0.0
@@ -481,8 +499,10 @@ def watchlist_summary(
 def get_watchlist_summary():
     """Aggregate watchlist totals over the same scope as ``GET /api/watches``.
 
-    Accepts ``?active=`` (default ``1``), ``?q=``, ``?currency=``, and
-    ``?has_current_price=`` with the list's exact contract; ``sort`` /
+    Accepts ``?active=`` (default ``1``), ``?q=``, ``?currency=``,
+    ``?has_current_price=``, ``?since=``, and ``?until=`` with the list's
+    exact contract (the ``since``/``until`` window bounds ``created_at``
+    inclusively); ``sort`` /
     ``order`` / ``limit`` / ``offset`` do not apply here (they are neither
     validated nor applied).
     """
@@ -572,6 +592,8 @@ def list_watches():
     ``has_current_price`` is an optional ``1``/``true`` (watches with a priced
     sweep) or ``0``/``false`` (watches never priced); empty/absent means no
     filter; invalid values are ``400``.
+    ``since`` / ``until`` are optional ISO-8601 creation-window bounds
+    (inclusive, normalized to UTC like the alert list); absent means no bound.
     ``sort``: ``created_at`` (default), ``target_price``, or ``url``.
     ``order``: ``desc`` (default) or ``asc``.
     """
@@ -595,6 +617,8 @@ def list_watches():
         q=scope["q"],
         currency=scope["currency"],
         has_current_price=scope["has_current_price"],
+        since=scope["since"],
+        until=scope["until"],
         sort=sort,
         order=order,
         limit=limit,
