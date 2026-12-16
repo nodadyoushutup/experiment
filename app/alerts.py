@@ -18,10 +18,13 @@ Delivery pipeline (per sweep pass, called by the worker):
      event payload.
 3. Meter against the monthly quota (``BIDWATCH_ALERT_QUOTA_MONTHLY`` per
    workspace per month): alerts within quota are free; alerts beyond quota are
-   *metered* at ``BIDWATCH_ALERT_UNIT_PRICE`` ($0.005 modeled charge each) and
-   counted in the ``usage`` table. The alert is still delivered — usage-based
-   metering ties price to actual usage instead of dropping noisy months — but
-   the delivered/metered split is recorded so an over-quota month is visible.
+   *metered* at ``BIDWATCH_ALERT_UNIT_PRICE`` ($0.005 modeled charge each,
+   rounded half-up to whole cents with a minimum of 1 cent for any positive
+   rate — so the ``$0.005`` default charges 1¢ per over-quota alert, and a ``0``
+   rate disables the charge) and counted in the ``usage`` table. The alert is
+   still delivered — usage-based metering ties price to actual usage instead of
+   dropping noisy months — but the delivered/metered split is recorded so an
+   over-quota month is visible.
    Set ``BIDWATCH_OVER_QUOTA = suppress|meter`` (default ``meter``) to choose.
 
 The delivered-alert count per workspace per period is the metering unit: one
@@ -35,6 +38,7 @@ import io
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 
 from flask import Blueprint, current_app, jsonify, request
@@ -1330,7 +1334,32 @@ def _webhook_payload(event, listing: dict | None, timestamp: str) -> dict:
 
 
 def _cents_from_price(unit_price: float) -> int:
-    return int(round(unit_price * 100))
+    """Modeled charge for one over-quota alert, in whole cents.
+
+    ``BIDWATCH_ALERT_UNIT_PRICE`` is a *dollar* amount per alert, so the charge
+    is ``unit_price * 100`` rounded **half-up** to whole cents. Half-up matters
+    for the documented ``$0.005`` default: it is exactly half a cent, and
+    ``round(0.5)`` is ``0`` (banker's rounding), so the shipped default metered
+    every over-quota alert for free. The rounding runs on
+    ``Decimal(str(unit_price))`` — the string form the operator wrote — so a
+    rate like ``0.145`` rounds as 14.5¢ → 15¢ instead of being dragged down by
+    the binary-float artifact (14.499999...).
+
+    A strictly **positive** rate therefore charges at least **1 cent** (half a
+    cent can never round down to a free alert), while a **zero or negative**
+    rate stays ``0``: a zero rate is the documented way to disable the charge.
+    A value that cannot be parsed — non-numeric, ``NaN``, ``Infinity`` — is
+    logged and treated as ``0``, so metering can never raise out of
+    ``deliver_pending``.
+    """
+    try:
+        cents = Decimal(str(unit_price)) * 100
+        if cents <= 0:
+            return 0
+        return max(1, int(cents.to_integral_value(rounding=ROUND_HALF_UP)))
+    except (ArithmeticError, TypeError, ValueError):
+        logger.warning("invalid ALERT_UNIT_PRICE %r; metering it as 0 cents", unit_price)
+        return 0
 
 
 def _insert_alert(conn, *, workspace_id, event_id, period, channel, delivered, metered, created_at=None) -> int:

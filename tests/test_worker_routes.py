@@ -180,11 +180,11 @@ def test_deliver_route_meters_when_quota_is_exhausted(
     conn.commit()
     assert conn.execute("SELECT COUNT(*) AS n FROM alert").fetchone()["n"] == 0
 
-    # ``ALERT_UNIT_PRICE=0.25`` ($0.25 per over-quota alert) keeps the modeled
-    # charge a whole 25 cents per metered alert, so the usage row's accumulated
-    # charge is exact. (The pro default $0.005 rounds to 0 cents per alert —
-    # ``_cents_from_price`` rounds each alert's charge independently — which is
-    # why the unit price is set explicitly here.)
+    # ``ALERT_UNIT_PRICE=0.25`` ($0.25 per over-quota alert) is an explicit
+    # whole-cent rate, so the modeled charge is exactly 25 cents per metered
+    # alert and the usage row's accumulated charge is exact. (The pro default
+    # $0.005 is charged too — at the 1¢ minimum, see ``_cents_from_price`` —
+    # but naming the rate here keeps the route test's arithmetic obvious.)
     metered_app = app_factory(
         ALERT_QUOTA_MONTHLY=quota, ALERT_UNIT_PRICE=0.25
     )
